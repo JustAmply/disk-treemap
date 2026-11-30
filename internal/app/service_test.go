@@ -527,38 +527,27 @@ func TestServiceFailsWhenWriterReturnsError(t *testing.T) {
 
 func TestServiceFailsWhenWriterFailsMidStream(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
+	// Keep timer flushes from racing the full-batch write under load.
+	synctest.Test(t, func(t *testing.T) {
+		root, dataDir := t.TempDir(), t.TempDir()
+		svc := NewService(testsupport.TestConfig(root, dataDir), testsupport.OpenStore(t, dataDir))
+		testsupport.RegisterServiceCleanup(t, svc.Shutdown)
+		svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
+			// With the fixed profile, the writes before the bad node and
+			// the 16,384 queue slots cannot hold the full scan.
+			return &midStreamWriterFailureScanner{root: root, totalNodes: 30000, invalidAt: 3000}
+		})
 
-	cfg := testsupport.TestConfig(root, dataDir)
+		scanID, err := svc.StartScan(t.Context())
+		if err != nil {
+			t.Fatalf("start scan: %v", err)
+		}
 
-	st := testsupport.OpenStore(t, dataDir)
-
-	svc := NewService(cfg, st)
-	testsupport.RegisterServiceCleanup(t, svc.Shutdown)
-	svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
-		// totalNodes exceeds the node channel capacity (16384 for the fixed
-		// profile) plus everything the writer consumes before the invalid
-		// node kills it, so the producer provably blocks on a full channel
-		// once the writer goroutine is gone.
-		return &midStreamWriterFailureScanner{root: root, totalNodes: 30000, invalidAt: 3000}
+		run := waitForScanRun(t, svc, scanID, 20*time.Second)
+		if run.Status != store.ScanFailed || !strings.Contains(run.Error, "write nodes") || !strings.Contains(run.Error, "symlink") {
+			t.Fatalf("expected failed run with writer's unsupported-kind error, got %s (%s)", run.Status, run.Error)
+		}
 	})
-
-	scanID, err := svc.StartScan(context.Background())
-	if err != nil {
-		t.Fatalf("start scan: %v", err)
-	}
-
-	run := waitForScanRun(t, svc, scanID, 20*time.Second)
-	if run.Status != "failed" {
-		t.Fatalf("expected failed, got %s", run.Status)
-	}
-	if !strings.Contains(run.Error, "write nodes") {
-		t.Fatalf("expected write nodes error, got %q", run.Error)
-	}
-	if !strings.Contains(run.Error, "symlink") {
-		t.Fatalf("expected unsupported kind in error, got %q", run.Error)
-	}
 }
 
 func TestScanTimeoutFailsRun(t *testing.T) {
