@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/justamply/disk-treemap/internal/app"
+	"github.com/justamply/disk-treemap/internal/config"
 	"github.com/justamply/disk-treemap/internal/scancontrol"
 	"github.com/justamply/disk-treemap/internal/store"
 	"github.com/justamply/disk-treemap/internal/testsupport"
@@ -111,15 +112,8 @@ func hasTransparentNeighbor(img image.Image, x, y int) bool {
 
 func TestStaticIndexReferencesBrandingAssets(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-
-	cfg := testsupport.TestConfig(root, dataDir)
-	st := testsupport.OpenStore(t, dataDir)
-	svc := app.NewService(cfg, st)
-	h := NewHandler(svc, cfg, filepath.Join("..", "..", "web"))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	NewHandler(nil, config.Config{}, filepath.Join("..", "..", "web")).Register(mux)
 
 	indexReq := httptest.NewRequest(http.MethodGet, "/", nil)
 	indexRec := httptest.NewRecorder()
@@ -293,27 +287,6 @@ func TestConfigIncludesCurrentAndLatestCompletedScan(t *testing.T) {
 	}
 }
 
-func TestScansCollectionListsSnapshots(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-
-	cfg := testsupport.TestConfig(root, dataDir)
-	st := testsupport.OpenStore(t, dataDir)
-	svc := app.NewService(cfg, st)
-	h := NewHandler(svc, cfg, filepath.Join("..", "..", "web"))
-	mux := http.NewServeMux()
-	h.Register(mux)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/scans", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestExploreEndpointReturnsSummaryAndItems(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -447,67 +420,10 @@ func TestScanLifecycleFromHTTPToExplore(t *testing.T) {
 	}
 }
 
-func TestDeleteScanEndpointRemoved(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-
-	cfg := testsupport.TestConfig(root, dataDir)
-	st := testsupport.OpenStore(t, dataDir)
-	scanID := testsupport.CompletedScan(t, st, root, []store.Node{
-		{Path: root, ParentPath: "", Name: filepath.Base(root), Kind: "dir", SizeBytes: 0, MtimeUnix: 1},
-	})
-
-	svc := app.NewService(cfg, st)
-	h := NewHandler(svc, cfg, filepath.Join("..", "..", "web"))
-	mux := http.NewServeMux()
-	h.Register(mux)
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/scans/"+strconv.FormatInt(scanID, 10), nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("expected 405, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestDiffRequiresBaseSnapshot(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-
-	cfg := testsupport.TestConfig(root, dataDir)
-	st := testsupport.OpenStore(t, dataDir)
-	scanID := testsupport.CompletedScan(t, st, root, []store.Node{
-		{Path: root, ParentPath: "", Name: filepath.Base(root), Kind: "dir", SizeBytes: 0, MtimeUnix: 1},
-	})
-
-	svc := app.NewService(cfg, st)
-	h := NewHandler(svc, cfg, filepath.Join("..", "..", "web"))
-	mux := http.NewServeMux()
-	h.Register(mux)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/scans/"+strconv.FormatInt(scanID, 10)+"/diff?base_scan_id=1", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
 func TestHistoryRedirectsToExplore(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-
-	cfg := testsupport.TestConfig(root, dataDir)
-	st := testsupport.OpenStore(t, dataDir)
-	svc := app.NewService(cfg, st)
-	h := NewHandler(svc, cfg, filepath.Join("..", "..", "web"))
 	mux := http.NewServeMux()
-	h.Register(mux)
+	NewHandler(nil, config.Config{}, filepath.Join("..", "..", "web")).Register(mux)
 
 	req := httptest.NewRequest(http.MethodGet, "/history", nil)
 	rec := httptest.NewRecorder()

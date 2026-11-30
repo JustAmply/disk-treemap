@@ -20,12 +20,22 @@ import (
 )
 
 func TestSnapshotAnalysisAndExports(t *testing.T) {
+	t.Parallel()
 	root, data := t.TempDir(), t.TempDir()
 	cfg := testsupport.TestConfig(root, data)
 	st := testsupport.OpenStore(t, data)
 	svc := app.NewService(cfg, st)
 	mux := http.NewServeMux()
 	NewHandler(svc, cfg, "../../web").Register(mux)
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+	if rec := get("/api/v1/scans"); rec.Code != http.StatusOK {
+		t.Fatalf("empty scan collection: %d %s", rec.Code, rec.Body.String())
+	}
 	node := func(name, kind string, size, mtime int64) store.Node {
 		p := filepath.Join(root, name)
 		parent := filepath.Dir(p)
@@ -36,13 +46,15 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 	}
 	before := testsupport.CompletedScan(t, st, root, []store.Node{node("", "dir", 30, 1), node("old.txt", "file", 10, 1), node("keep.bin", "file", 20, 1)})
 	after := testsupport.CompletedScan(t, st, root, []store.Node{node("", "dir", 70, 1), node("new.txt", "file", 10, 2), node("keep.bin", "file", 30, 1), node("sub", "dir", 30, 1), node("sub/a.TXT", "file", 30, 1)})
-	get := func(path string) *httptest.ResponseRecorder {
-		t.Helper()
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		return rec
-	}
 	prefix := "/api/v1/scans/" + strconv.FormatInt(after, 10)
+	deleteRec := httptest.NewRecorder()
+	mux.ServeHTTP(deleteRec, httptest.NewRequest(http.MethodDelete, prefix, nil))
+	if deleteRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("delete snapshot: %d %s", deleteRec.Code, deleteRec.Body.String())
+	}
+	if rec := get(prefix + "/diff?base_scan_id=1"); rec.Code != http.StatusBadRequest {
+		t.Fatalf("diff without base: %d %s", rec.Code, rec.Body.String())
+	}
 	pathQuery := "path=" + url.QueryEscape(root)
 	for _, endpoint := range []string{"diff?base=" + strconv.FormatInt(before, 10) + "&", "extensions?", "export?format=csv&", "export?format=json&"} {
 		rec := get(prefix + "/" + endpoint + "path=" + url.QueryEscape(filepath.Dir(root)))
@@ -146,6 +158,7 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 }
 
 func TestAnalysisRejectsInvalidFilters(t *testing.T) {
+	t.Parallel()
 	root, data := t.TempDir(), t.TempDir()
 	cfg := testsupport.TestConfig(root, data)
 	st := testsupport.OpenStore(t, data)
@@ -209,6 +222,7 @@ func BenchmarkSnapshotAnalysis(b *testing.B) {
 }
 
 func TestDiffAtFilesystemRoot(t *testing.T) {
+	t.Parallel()
 	data := t.TempDir()
 	root := filepath.VolumeName(data) + string(filepath.Separator)
 	st := testsupport.OpenStore(t, data)
