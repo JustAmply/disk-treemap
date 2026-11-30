@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -88,111 +87,64 @@ func TestScannerPermissionDeniedIsNonFatal(t *testing.T) {
 }
 
 func TestScannerAllowsConcurrentCallbacks(t *testing.T) {
-	root := t.TempDir()
-	for i := 0; i < 64; i++ {
-		writeSizedFile(t, filepath.Join(root, fmt.Sprintf("file-%d.bin", i)), 1)
-	}
-
-	var current int32
-	var maxSeen int32
-
-	s := New(root, 16)
-	_, err := s.Scan(context.Background(), func(node NodeRecord) error {
-		n := atomic.AddInt32(&current, 1)
-		for {
-			m := atomic.LoadInt32(&maxSeen)
-			if n <= m {
-				break
+	for _, tt := range []struct {
+		name     string
+		adaptive bool
+	}{
+		{name: "fixed"},
+		{name: "increase while blocked", adaptive: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeSizedFile(t, filepath.Join(root, "first.bin"), 1)
+			writeSizedFile(t, filepath.Join(root, "second.bin"), 1)
+			scanner := New(root, 2)
+			if tt.adaptive && scanner.SetConcurrencyLimit(1) != 1 {
+				t.Fatal("could not set initial limit to one")
 			}
-			if atomic.CompareAndSwapInt32(&maxSeen, m, n) {
-				break
-			}
-		}
-		time.Sleep(2 * time.Millisecond)
-		atomic.AddInt32(&current, -1)
-		_ = node
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("scan failed: %v", err)
-	}
 
-	if maxSeen < 2 {
-		t.Fatalf("expected concurrent callbacks, max concurrency observed=%d", maxSeen)
-	}
-}
-
-func TestScannerAllowsAdaptiveConcurrencyLimitChanges(t *testing.T) {
-	root := t.TempDir()
-	for i := 0; i < 24; i++ {
-		writeSizedFile(t, filepath.Join(root, fmt.Sprintf("file-%d.bin", i)), 1)
-	}
-
-	s := New(root, 8)
-	if got := s.SetConcurrencyLimit(1); got != 1 {
-		t.Fatalf("expected initial limit 1, got %d", got)
-	}
-
-	firstCallback := make(chan struct{})
-	releaseCallbacks := make(chan struct{})
-	done := make(chan error, 1)
-	var firstOnce sync.Once
-	var current int32
-	var maxSeen int32
-
-	go func() {
-		_, err := s.Scan(context.Background(), func(node NodeRecord) error {
-			if node.Kind != "file" {
-				return nil
-			}
-			firstOnce.Do(func() { close(firstCallback) })
-			n := atomic.AddInt32(&current, 1)
-			for {
-				m := atomic.LoadInt32(&maxSeen)
-				if n <= m {
-					break
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			entered := make(chan struct{}, 2)
+			release := make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				_, err := scanner.Scan(ctx, func(node NodeRecord) error {
+					if node.Kind != "file" {
+						return nil
+					}
+					entered <- struct{}{}
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+				done <- err
+			}()
+			for i := 0; i < 2; i++ {
+				select {
+				case <-entered:
+				case err := <-done:
+					t.Fatalf("scan stopped before the callbacks overlapped: %v", err)
+				case <-ctx.Done():
+					t.Fatal("file callbacks did not overlap")
 				}
-				if atomic.CompareAndSwapInt32(&maxSeen, m, n) {
-					break
+				if i == 0 && tt.adaptive && scanner.SetConcurrencyLimit(2) != 2 {
+					t.Fatal("could not raise the limit while a callback was blocked")
 				}
 			}
-			<-releaseCallbacks
-			atomic.AddInt32(&current, -1)
-			return nil
+			close(release)
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("scan did not finish after releasing callbacks")
+			}
 		})
-		done <- err
-	}()
-
-	select {
-	case <-firstCallback:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("scan did not reach first callback")
-	}
-
-	if got := s.SetConcurrencyLimit(4); got != 4 {
-		t.Fatalf("expected raised limit 4, got %d", got)
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if atomic.LoadInt32(&maxSeen) >= 2 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	close(releaseCallbacks)
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("scan failed: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("scan did not finish")
-	}
-
-	if maxSeen < 2 {
-		t.Fatalf("expected adaptive limit change to allow concurrent callbacks, max=%d", maxSeen)
 	}
 }
 
