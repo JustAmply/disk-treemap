@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 const (
 	sqliteMaxBindParameters = 32766
 	nodeInsertColumnCount   = 11
-	maxNodeRowsPerInsert    = sqliteMaxBindParameters / nodeInsertColumnCount
+	nodeRowsPerInsert       = 256
 	nodeWriterStageTable    = "node_writer_stage"
 
 	compactKindFile = 1
@@ -99,6 +100,7 @@ type ChildAggregate struct {
 
 type SnapshotWriter struct {
 	tx              *sql.Tx
+	insert          *sql.Stmt
 	scanID          int64
 	nextNodeID      int64
 	pathIDs         map[string]int64
@@ -461,16 +463,8 @@ func (w *SnapshotWriter) idForPath(path string) int64 {
 }
 
 func (w *SnapshotWriter) writeCompactRows(ctx context.Context, nodes []compactNodeRow) error {
-	if len(nodes) == 0 {
-		return nil
-	}
-
-	for start := 0; start < len(nodes); start += maxNodeRowsPerInsert {
-		end := start + maxNodeRowsPerInsert
-		if end > len(nodes) {
-			end = len(nodes)
-		}
-		if err := w.writeCompactChunk(ctx, nodes[start:end]); err != nil {
+	for chunk := range slices.Chunk(nodes, nodeRowsPerInsert) {
+		if err := w.writeCompactChunk(ctx, chunk); err != nil {
 			return err
 		}
 	}
@@ -479,25 +473,37 @@ func (w *SnapshotWriter) writeCompactRows(ctx context.Context, nodes []compactNo
 }
 
 func (w *SnapshotWriter) writeCompactChunk(ctx context.Context, nodes []compactNodeRow) error {
-	var query strings.Builder
-	query.WriteString(`INSERT INTO `)
-	query.WriteString(nodeWriterStageTable)
-	query.WriteString(`(scan_id, node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink) VALUES `)
-
 	args := make([]any, 0, len(nodes)*nodeInsertColumnCount)
-	for i, node := range nodes {
-		if i > 0 {
-			query.WriteString(",")
-		}
-		query.WriteString("(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+	for _, node := range nodes {
 		args = append(args, w.scanID, node.NodeID, nullableNullInt64(node.ParentID), node.Name, node.KindCode, node.SizeBytes, node.MtimeUnix, node.AllocatedBytes, node.Incomplete, node.Excluded, node.Hardlink)
 	}
 
-	if _, err := w.tx.ExecContext(ctx, query.String(), args...); err != nil {
+	var err error
+	if len(nodes) == nodeRowsPerInsert {
+		// Reuse one statement across adaptive write-batch sizes. The
+		// transaction closes it on publish or discard.
+		if w.insert == nil {
+			w.insert, err = w.tx.PrepareContext(ctx, nodeInsertSQL(nodeRowsPerInsert))
+			if err != nil {
+				return fmt.Errorf("prepare compact node insert: %w", err)
+			}
+		}
+		_, err = w.insert.ExecContext(ctx, args...)
+	} else {
+		_, err = w.tx.ExecContext(ctx, nodeInsertSQL(len(nodes)), args...)
+	}
+	if err != nil {
 		return fmt.Errorf("insert compact node batch (%d): %w", len(nodes), err)
 	}
 
 	return nil
+}
+
+func nodeInsertSQL(rows int) string {
+	const values = "(?,?,?,?,?,?,?,?,?,?,?)"
+	return `INSERT INTO ` + nodeWriterStageTable +
+		`(scan_id, node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink) VALUES ` +
+		values + strings.Repeat(","+values, rows-1)
 }
 
 func (w *SnapshotWriter) Publish() error {

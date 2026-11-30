@@ -326,7 +326,7 @@ func TestSnapshotWriterChunksBeyondSQLiteParameterLimit(t *testing.T) {
 		t.Fatalf("begin writer: %v", err)
 	}
 
-	total := maxNodeRowsPerInsert + 10
+	total := sqliteMaxBindParameters/nodeInsertColumnCount + 10
 	nodes := []Node{{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 0}}
 	for i := 0; i < total; i++ {
 		nodes = append(nodes, Node{
