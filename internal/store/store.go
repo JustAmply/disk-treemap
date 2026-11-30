@@ -395,9 +395,10 @@ func (s *Store) BeginSnapshot(ctx context.Context, scanID int64) (*SnapshotWrite
 		_ = tx.Rollback()
 		return nil, fmt.Errorf("drop stale node writer stage: %w", err)
 	}
+	// The final node table enforces uniqueness when the snapshot is published.
 	if _, err := tx.ExecContext(ctx, `
 		CREATE TEMP TABLE `+nodeWriterStageTable+` (
-			node_id INTEGER PRIMARY KEY,
+			node_id INTEGER NOT NULL,
 			parent_id INTEGER,
 			name TEXT NOT NULL,
 			kind INTEGER NOT NULL,
