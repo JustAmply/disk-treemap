@@ -61,7 +61,7 @@ Use the Go version declared in `go.mod` and Node.js 22 or newer. On PowerShell, 
 ./scripts/check.ps1
 ```
 
-The script checks Go formatting, runs `go vet`, executes the Go test suite, and checks frontend syntax and regression tests. It keeps Go caches and telemetry state in ignored workspace directories so the same command also works in restricted development environments.
+The script checks Go formatting, runs the Go test suite with all `go vet` analyzers, and checks frontend syntax and behavior. It keeps Go caches and telemetry state in ignored workspace directories so the same command also works in restricted development environments.
 
 ## What It Does
 

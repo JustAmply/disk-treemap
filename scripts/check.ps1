@@ -34,16 +34,14 @@ try {
         throw "The following Go files are not formatted:$([Environment]::NewLine)$fileList$([Environment]::NewLine)Fix them with: gofmt -w ./cmd ./internal"
     }
 
+    $testArgs = @("./...")
     if (-not $SkipVet) {
-        & go vet ./...
-        if ($LASTEXITCODE -ne 0) {
-            throw "go vet failed. Fix the diagnostics above, then rerun scripts/check.ps1."
-        }
+        $testArgs = @("-vet=all") + $testArgs
     }
 
-    & go test ./...
+    & go test @testArgs
     if ($LASTEXITCODE -ne 0) {
-        throw "go test failed. Fix the failing package above, then rerun scripts/check.ps1."
+        throw "Go checks failed. Fix the diagnostics above, then rerun scripts/check.ps1."
     }
 
     Write-Host "All Go checks passed."
