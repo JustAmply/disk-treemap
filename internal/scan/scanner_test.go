@@ -259,17 +259,31 @@ func BenchmarkScan(b *testing.B) {
 			}
 			for _, concurrency := range []int{1, 16} {
 				b.Run(fmt.Sprintf("concurrency-%d", concurrency), func(b *testing.B) {
-					scanner := New(root, concurrency)
-					ctx := context.Background()
-					for b.Loop() {
-						result, err := scanner.Scan(ctx, func(NodeRecord) error { return nil })
-						if err != nil || result.TotalBytes != fileCount {
-							b.Fatalf("scan result %+v, error %v", result, err)
-						}
-					}
+					benchmarkScan(b, New(root, concurrency), fileCount)
 				})
 			}
 		})
+	}
+}
+
+func BenchmarkScanAtAdaptiveLimitOne(b *testing.B) {
+	const fileCount = 256
+	root := b.TempDir()
+	for i := range fileCount {
+		writeSizedFile(b, filepath.Join(root, fmt.Sprintf("file-%d.bin", i)), 1)
+	}
+	scanner := New(root, 16)
+	scanner.SetConcurrencyLimit(1)
+	benchmarkScan(b, scanner, fileCount)
+}
+
+func benchmarkScan(b *testing.B, scanner *Scanner, fileCount int64) {
+	ctx := context.Background()
+	for b.Loop() {
+		result, err := scanner.Scan(ctx, func(NodeRecord) error { return nil })
+		if err != nil || result.TotalBytes != fileCount {
+			b.Fatalf("scan result %+v, error %v", result, err)
+		}
 	}
 }
 
