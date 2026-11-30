@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
@@ -78,11 +79,16 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request, scanID in
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	csvWriter := csv.NewWriter(f)
+	var csvWriter *csv.Writer
+	var jsonBuffer *bufio.Writer
+	var jsonEncoder *json.Encoder
 	if format == "csv" {
+		csvWriter = csv.NewWriter(f)
 		err = csvWriter.Write([]string{"scan_id", "scan_finished_at", "path", "type", "size_bytes", "allocated_bytes", "mtime_unix", "incomplete", "excluded", "hardlink"})
 	} else {
-		_, err = io.WriteString(f, `{"items":[`)
+		jsonBuffer = bufio.NewWriterSize(f, 64*1024)
+		jsonEncoder = json.NewEncoder(jsonBuffer)
+		_, err = jsonBuffer.WriteString(`{"items":[`)
 	}
 	if err != nil {
 		h.handleDomainError(w, err)
@@ -107,19 +113,22 @@ func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request, scanID in
 			return csvWriter.Write([]string{strconv.FormatInt(scanID, 10), finished, csvCell(n.Path), n.Kind, strconv.FormatInt(n.SizeBytes, 10), allocated, strconv.FormatInt(n.MtimeUnix, 10), strconv.FormatBool(n.Incomplete), strconv.FormatBool(n.Excluded), strconv.FormatBool(n.Hardlink)})
 		}
 		if !first {
-			if _, err := io.WriteString(f, ","); err != nil {
+			if err := jsonBuffer.WriteByte(','); err != nil {
 				return err
 			}
 		}
 		first = false
-		return json.NewEncoder(f).Encode(n)
+		return jsonEncoder.Encode(n)
 	})
 	if err == nil && format == "csv" {
 		csvWriter.Flush()
 		err = csvWriter.Error()
 	}
 	if err == nil && format == "json" {
-		_, err = fmt.Fprintf(f, `],"scan_id":%d,"scan_finished_at":%q}`, scanID, finished)
+		_, err = fmt.Fprintf(jsonBuffer, `],"scan_id":%d,"scan_finished_at":%q}`, scanID, finished)
+		if err == nil {
+			err = jsonBuffer.Flush()
+		}
 	}
 	if err != nil {
 		h.handleDomainError(w, err)
