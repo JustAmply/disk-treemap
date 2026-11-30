@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -79,6 +81,13 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 	if len(groups.Items) != 2 || groups.Items[0].Extension != ".txt" || groups.Items[0].Count != 2 || groups.Items[0].TotalBytes != 40 {
 		t.Fatalf("groups: %+v", groups)
 	}
+	rec = get(prefix + "/extensions?path=" + url.QueryEscape(filepath.Join(root, "sub")) + "&extension=.txt&modified_before=2&limit=1&offset=2")
+	if rec.Code != 200 {
+		t.Fatal(rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &groups); err != nil || len(groups.Items) != 1 || groups.Items[0] != (app.ExtensionSummary{Extension: ".txt", Count: 1, TotalBytes: 30}) {
+		t.Fatalf("filtered subtree groups: %+v, error %v", groups, err)
+	}
 	rec = get(prefix + "/diff?" + pathQuery + "&base=" + strconv.FormatInt(before, 10))
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())
@@ -151,6 +160,54 @@ func TestAnalysisRejectsInvalidFilters(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkSnapshotAnalysis(b *testing.B) {
+	const dirs, filesPerDir = 12, 2500
+	root, data := b.TempDir(), b.TempDir()
+	cfg := testsupport.TestConfig(root, data)
+	st := testsupport.OpenStore(b, data)
+	mux := http.NewServeMux()
+	NewHandler(app.NewService(cfg, st), cfg, "../../web").Register(mux)
+	nodes := make([]store.Node, 0, 1+dirs*(filesPerDir+1))
+	nodes = append(nodes, store.Node{Path: root, Name: filepath.Base(root), Kind: "dir", SizeBytes: dirs * filesPerDir})
+	for i := range dirs {
+		name := fmt.Sprintf("dir-%02d", i)
+		dir := filepath.Join(root, name)
+		nodes = append(nodes, store.Node{Path: dir, ParentPath: root, Name: name, Kind: "dir", SizeBytes: filesPerDir})
+		for j := range filesPerDir {
+			extension := ".bin"
+			if j%2 != 0 {
+				extension = ".TXT"
+			}
+			name := fmt.Sprintf("file-%04d%s", j, extension)
+			nodes = append(nodes, store.Node{Path: filepath.Join(dir, name), ParentPath: dir, Name: name, Kind: "file", SizeBytes: 1})
+		}
+	}
+
+	scanID := testsupport.CompletedScan(b, st, root, nodes)
+	prefix := fmt.Sprintf("/api/v1/scans/%d/", scanID)
+	for _, tt := range []struct{ name, endpoint string }{
+		{"extensions-root", "extensions?path=" + url.QueryEscape(root)},
+		{"extensions-subtree", "extensions?path=" + url.QueryEscape(filepath.Join(root, "dir-00"))},
+		{"export-json", "export?format=json&scope=recursive&path=" + url.QueryEscape(root)},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			request := httptest.NewRequest(http.MethodGet, prefix+tt.endpoint, nil)
+			var body bytes.Buffer
+			b.ReportAllocs()
+			for b.Loop() {
+				body.Reset()
+				rec := httptest.NewRecorder()
+				rec.Body = &body
+				mux.ServeHTTP(rec, request)
+				if rec.Code != http.StatusOK {
+					b.Fatalf("got HTTP %d: %s", rec.Code, body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestDiffAtFilesystemRoot(t *testing.T) {
 	data := t.TempDir()
 	root := filepath.VolumeName(data) + string(filepath.Separator)

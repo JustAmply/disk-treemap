@@ -56,18 +56,16 @@ func (s *Service) SummarizeExtensions(ctx context.Context, scanID int64, request
 	if err != nil {
 		return nil, err
 	}
-	req.Kind = "file"
 	groups := map[string]*ExtensionSummary{}
-	err = s.store.VisitNodes(ctx, scanID, req.Path, true, req.storeOptions(), func(n store.Node) error {
-		ext := strings.ToLower(filepath.Ext(n.Name))
+	err = s.store.VisitFileSizes(ctx, scanID, req.Path, req.storeOptions(), func(name string, size int64) {
+		ext := strings.ToLower(filepath.Ext(name))
 		g := groups[ext]
 		if g == nil {
 			g = &ExtensionSummary{Extension: ext}
 			groups[ext] = g
 		}
 		g.Count++
-		g.TotalBytes += n.SizeBytes
-		return nil
+		g.TotalBytes += size
 	})
 	if err != nil {
 		return nil, err

@@ -88,6 +88,48 @@ func (s *Store) VisitNodes(ctx context.Context, scanID int64, path string, recur
 	return rows.Err()
 }
 
+// VisitFileSizes visits matching descendant files without sorting or reconstructing paths.
+func (s *Store) VisitFileSizes(ctx context.Context, scanID int64, path string, opts NodeQueryOptions, visit func(name string, size int64)) error {
+	root, id, err := s.resolveNodeID(ctx, scanID, path)
+	if err != nil {
+		return err
+	}
+	var query strings.Builder
+	args := []any{scanID, id}
+	if filepath.Clean(path) == root {
+		query.WriteString(`SELECT name, size_bytes FROM nodes WHERE scan_id=? AND node_id<>?`)
+	} else {
+		query.WriteString(`
+			WITH RECURSIVE descendants(node_id, name, kind, size_bytes, mtime_unix) AS (
+				SELECT node_id, name, kind, size_bytes, mtime_unix
+				FROM nodes INDEXED BY idx_nodes_v2_scan_parent_name WHERE scan_id=?1 AND parent_id=?2
+				UNION ALL
+				SELECT n.node_id, n.name, n.kind, n.size_bytes, n.mtime_unix
+				FROM descendants d
+				CROSS JOIN nodes n INDEXED BY idx_nodes_v2_scan_parent_name ON n.scan_id=?1 AND n.parent_id=d.node_id
+				WHERE d.kind=2
+			)
+			SELECT name, size_bytes FROM descendants WHERE 1=1
+		`)
+	}
+	opts.Kind = "file"
+	appendCompactNodeFilters(&query, &args, opts)
+	rows, err := s.db.QueryContext(ctx, query.String(), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var size int64
+		if err := rows.Scan(&name, &size); err != nil {
+			return err
+		}
+		visit(name, size)
+	}
+	return rows.Err()
+}
+
 type SnapshotChange struct {
 	Path        string `json:"path"`
 	Kind        string `json:"type"`
