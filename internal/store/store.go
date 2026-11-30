@@ -967,9 +967,18 @@ func largestInSubtreeQuery(scanID, baseID int64, baseRelPrefix string, opts Node
 }
 
 func (s *Store) resolveNodeID(ctx context.Context, scanID int64, requestedPath string) (string, int64, error) {
-	rootPath, err := s.scanRoot(ctx, scanID)
+	var rootPath string
+	var rootID int64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT r.root_path, n.node_id
+		FROM scan_runs r JOIN nodes n ON n.scan_id=r.id AND n.parent_id IS NULL
+		WHERE r.id=? LIMIT 1
+	`, scanID).Scan(&rootPath, &rootID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, ErrNotFound
+	}
 	if err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("get snapshot root: %w", err)
 	}
 
 	cleanRoot := filepath.Clean(rootPath)
@@ -979,10 +988,6 @@ func (s *Store) resolveNodeID(ctx context.Context, scanID int64, requestedPath s
 		return "", 0, ErrNotFound
 	}
 
-	rootID, err := s.rootNodeID(ctx, scanID)
-	if err != nil {
-		return "", 0, err
-	}
 	if rel == "." {
 		return cleanRoot, rootID, nil
 	}
@@ -1007,34 +1012,6 @@ func (s *Store) resolveNodeID(ctx context.Context, scanID int64, requestedPath s
 	}
 
 	return cleanRoot, currentID, nil
-}
-
-func (s *Store) scanRoot(ctx context.Context, scanID int64) (string, error) {
-	var root string
-	err := s.db.QueryRowContext(ctx, `SELECT root_path FROM scan_runs WHERE id=?`, scanID).Scan(&root)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", ErrNotFound
-		}
-		return "", fmt.Errorf("get scan root: %w", err)
-	}
-	return filepath.Clean(root), nil
-}
-
-func (s *Store) rootNodeID(ctx context.Context, scanID int64) (int64, error) {
-	var nodeID int64
-	err := s.db.QueryRowContext(ctx, `
-		SELECT node_id FROM nodes
-		WHERE scan_id=? AND parent_id IS NULL
-		LIMIT 1
-	`, scanID).Scan(&nodeID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, ErrNotFound
-		}
-		return 0, fmt.Errorf("get root node: %w", err)
-	}
-	return nodeID, nil
 }
 
 func (s *Store) getCompactNodeRow(ctx context.Context, scanID, nodeID int64) (compactNodeRow, error) {
