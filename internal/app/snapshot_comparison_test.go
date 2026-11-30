@@ -91,6 +91,12 @@ func BenchmarkCompareCapturedSnapshots(b *testing.B) {
 			}
 		})
 	}
+	b.Run("capture-next", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			captureSnapshot(b, svc)
+		}
+	})
 }
 
 func captureSnapshot(tb testing.TB, svc *Service) int64 {

@@ -312,6 +312,10 @@ func (s *Scanner) scanNode(
 		if isNonFatal(err) {
 			state.warn(path, "read_directory", err)
 			node.Kind = "dir"
+			if allocationSupported() {
+				zero := int64(0)
+				node.AllocatedBytes = &zero
+			}
 			return emitScannedNode(emit, node, 1)
 		}
 		return scannedNode{}, fmt.Errorf("read dir %q: %w", path, err)
@@ -344,7 +348,8 @@ func (s *Scanner) scanNode(
 			if childEntry.IsDir() {
 				kind = "dir"
 			}
-			child, err := emitScannedNode(emit, NodeRecord{Path: childPath, ParentPath: path, Name: name, Kind: kind, Excluded: true}, 1)
+			zero := int64(0)
+			child, err := emitScannedNode(emit, NodeRecord{Path: childPath, ParentPath: path, Name: name, Kind: kind, AllocatedBytes: &zero, Excluded: true}, 1)
 			apply(i, child, err)
 			continue
 		}
@@ -399,6 +404,9 @@ func (s *Scanner) scanNode(
 	summary := summarizeChildren(children)
 	node.Kind = "dir"
 	node.SizeBytes = summary.sizeBytes
+	if summary.allocationKnown {
+		node.AllocatedBytes = &summary.allocatedBytes
+	}
 	if summary.count != 0 {
 		node.DescendantDigest = &summary.digest
 	}

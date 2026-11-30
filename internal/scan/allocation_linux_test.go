@@ -26,7 +26,12 @@ func TestSparseAllocationAndHardlinks(t *testing.T) {
 	if err = f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Link(filename, filepath.Join(root, "alias.bin")); err != nil {
+	nested := filepath.Join(root, "nested")
+	if err = os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(nested, "alias.bin")
+	if err = os.Link(filename, alias); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
@@ -49,9 +54,12 @@ func TestSparseAllocationAndHardlinks(t *testing.T) {
 	if result.TotalBytes != 2*info.Size() {
 		t.Fatal("logical size should retain both entries")
 	}
-	for _, name := range []string{"sparse.bin", "alias.bin"} {
-		if !nodes[filepath.Join(root, name)].Hardlink {
+	for _, path := range []string{filename, alias} {
+		if !nodes[path].Hardlink {
 			t.Fatal("missing hardlink marker")
 		}
+	}
+	if nodes[nested].AllocatedBytes == nil || nodes[alias].AllocatedBytes == nil || *nodes[nested].AllocatedBytes != *nodes[alias].AllocatedBytes {
+		t.Fatalf("nested allocation differs from its only file: %+v %+v", nodes[nested], nodes[alias])
 	}
 }

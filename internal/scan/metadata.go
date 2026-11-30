@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 type Warning struct {
@@ -60,22 +61,18 @@ func (s *Scanner) isExcluded(filename, name string) bool {
 	return false
 }
 
-type directoryAllocation struct {
-	bytes   int64
-	unknown bool
-}
 type scanState struct {
 	mu          sync.Mutex
+	hasWarnings atomic.Bool
 	root        string
 	warnings    []Warning
 	incomplete  map[string]bool
-	directories map[string]directoryAllocation
 	identities  map[fileIdentity]struct{}
 	excluded    int64
 }
 
 func newScanState(root string) *scanState {
-	return &scanState{root: root, incomplete: make(map[string]bool), directories: make(map[string]directoryAllocation), identities: make(map[fileIdentity]struct{})}
+	return &scanState{root: root, incomplete: make(map[string]bool), identities: make(map[fileIdentity]struct{})}
 }
 func (s *scanState) warn(filename, operation string, err error) {
 	s.mu.Lock()
@@ -87,6 +84,7 @@ func (s *scanState) warn(filename, operation string, err error) {
 			break
 		}
 	}
+	s.hasWarnings.Store(true)
 }
 func (s *scanState) allocation(info fs.FileInfo) (*int64, bool) {
 	bytes, identity, linked, supported := allocatedFile(info)
@@ -106,29 +104,13 @@ func (s *scanState) allocation(info fs.FileInfo) (*int64, bool) {
 }
 func (s *scanState) wrap(callback NodeCallback) NodeCallback {
 	return func(node NodeRecord) error {
+		if !node.Excluded && !s.hasWarnings.Load() {
+			return callback(node)
+		}
 		s.mu.Lock()
 		node.Incomplete = s.incomplete[node.Path]
 		if node.Excluded {
 			s.excluded++
-			zero := int64(0)
-			node.AllocatedBytes = &zero
-		}
-		if node.Kind == "dir" && !node.Excluded {
-			total := s.directories[node.Path]
-			if !total.unknown && allocationSupported() {
-				value := total.bytes
-				node.AllocatedBytes = &value
-			}
-			delete(s.directories, node.Path)
-		}
-		if node.ParentPath != "" {
-			total := s.directories[node.ParentPath]
-			if node.AllocatedBytes == nil {
-				total.unknown = true
-			} else {
-				total.bytes += *node.AllocatedBytes
-			}
-			s.directories[node.ParentPath] = total
 		}
 		s.mu.Unlock()
 		return callback(node)

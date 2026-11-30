@@ -6,9 +6,11 @@ import (
 )
 
 type scannedNode struct {
-	sizeBytes int64
-	count     int64
-	digest    [sha256.Size]byte
+	sizeBytes       int64
+	count           int64
+	allocatedBytes  int64
+	allocationKnown bool
+	digest          [sha256.Size]byte
 }
 
 func emitScannedNode(emit NodeCallback, node NodeRecord, count int64) (scannedNode, error) {
@@ -26,20 +28,26 @@ func emitScannedNode(emit NodeCallback, node NodeRecord, count int64) (scannedNo
 	if node.DescendantDigest != nil {
 		payload = append(payload, node.DescendantDigest[:]...)
 	}
-	digest := sha256.Sum256(payload)
+	result := scannedNode{sizeBytes: node.SizeBytes, count: count, digest: sha256.Sum256(payload)}
+	if node.AllocatedBytes != nil {
+		result.allocationKnown = true
+		result.allocatedBytes = *node.AllocatedBytes
+	}
 	if err := emit(node); err != nil {
 		return scannedNode{}, err
 	}
-	return scannedNode{sizeBytes: node.SizeBytes, count: count, digest: digest}, nil
+	return result, nil
 }
 
 func summarizeChildren(children []scannedNode) scannedNode {
 	h := sha256.New()
-	var result scannedNode
+	result := scannedNode{allocationKnown: allocationSupported()}
 	for i := range children {
 		if child := &children[i]; child.count != 0 {
 			result.sizeBytes += child.sizeBytes
 			result.count += child.count
+			result.allocatedBytes += child.allocatedBytes
+			result.allocationKnown = result.allocationKnown && child.allocationKnown
 			h.Write(child.digest[:])
 		}
 	}
