@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
-	"sort"
-	"strings"
 
 	"github.com/justamply/disk-treemap/internal/store"
 )
@@ -45,42 +43,14 @@ func (s *Service) CompareSnapshots(ctx context.Context, baseID, scanID int64, re
 	return SnapshotDiff{Items: items, HasMore: more, NextOffset: req.Offset + len(items)}, nil
 }
 
-type ExtensionSummary struct {
-	Extension  string `json:"extension"`
-	Count      int64  `json:"count"`
-	TotalBytes int64  `json:"total_bytes"`
-}
+type ExtensionSummary = store.ExtensionSummary
 
 func (s *Service) SummarizeExtensions(ctx context.Context, scanID int64, request FolderViewRequest) ([]ExtensionSummary, error) {
 	req, err := s.folders.normalize(request, 1000, 100)
 	if err != nil {
 		return nil, err
 	}
-	groups := map[string]*ExtensionSummary{}
-	err = s.store.VisitFileSizes(ctx, scanID, req.Path, req.storeOptions(), func(name string, size int64) {
-		ext := strings.ToLower(filepath.Ext(name))
-		g := groups[ext]
-		if g == nil {
-			g = &ExtensionSummary{Extension: ext}
-			groups[ext] = g
-		}
-		g.Count++
-		g.TotalBytes += size
-	})
-	if err != nil {
-		return nil, err
-	}
-	items := make([]ExtensionSummary, 0, len(groups))
-	for _, g := range groups {
-		items = append(items, *g)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].TotalBytes != items[j].TotalBytes {
-			return items[i].TotalBytes > items[j].TotalBytes
-		}
-		return items[i].Extension < items[j].Extension
-	})
-	return items, nil
+	return s.store.SummarizeExtensions(ctx, scanID, req.Path, req.storeOptions())
 }
 
 func (s *Service) ExportNodes(ctx context.Context, scanID int64, request FolderViewRequest, recursive bool, visit func(store.Node) error) (store.ScanRun, error) {

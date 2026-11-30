@@ -105,14 +105,15 @@ type snapshotFolderTotal struct {
 }
 
 type SnapshotWriter struct {
-	tx             *sql.Tx
-	insert         *sql.Stmt
-	insertArgs     []any
-	scanID         int64
-	nextNodeID     int64
-	pathIDs        map[string]int64
-	pendingParents map[string]struct{}
-	folderTotals   map[int64]snapshotFolderTotal
+	tx              *sql.Tx
+	insert          *sql.Stmt
+	insertArgs      []any
+	scanID          int64
+	nextNodeID      int64
+	pathIDs         map[string]int64
+	pendingParents  map[string]struct{}
+	folderTotals    map[int64]snapshotFolderTotal
+	extensionTotals map[string]ChildAggregate
 }
 
 type compactNodeRow struct {
@@ -209,6 +210,13 @@ func (s *Store) Init(ctx context.Context) error {
 			item_count INTEGER NOT NULL,
 			total_bytes INTEGER NOT NULL,
 			PRIMARY KEY (scan_id, parent_id)
+		) WITHOUT ROWID;`,
+		`CREATE TABLE IF NOT EXISTS extension_totals (
+			scan_id INTEGER NOT NULL REFERENCES scan_runs(id) ON DELETE CASCADE,
+			extension TEXT NOT NULL,
+			file_count INTEGER NOT NULL,
+			total_bytes INTEGER NOT NULL,
+			PRIMARY KEY (scan_id, extension)
 		) WITHOUT ROWID;`,
 	}
 
@@ -414,13 +422,14 @@ func (s *Store) BeginSnapshot(ctx context.Context, scanID int64) (*SnapshotWrite
 		return nil, fmt.Errorf("create node writer stage: %w", err)
 	}
 	return &SnapshotWriter{
-		tx:             tx,
-		insertArgs:     make([]any, 0, nodeRowsPerInsert*nodeInsertColumnCount),
-		scanID:         scanID,
-		nextNodeID:     1,
-		pathIDs:        map[string]int64{},
-		pendingParents: map[string]struct{}{},
-		folderTotals:   map[int64]snapshotFolderTotal{},
+		tx:              tx,
+		insertArgs:      make([]any, 0, nodeRowsPerInsert*nodeInsertColumnCount),
+		scanID:          scanID,
+		nextNodeID:      1,
+		pathIDs:         map[string]int64{},
+		pendingParents:  map[string]struct{}{},
+		folderTotals:    map[int64]snapshotFolderTotal{},
+		extensionTotals: map[string]ChildAggregate{"": {}},
 	}, nil
 }
 
@@ -482,6 +491,9 @@ func (w *SnapshotWriter) writeCompactRows(ctx context.Context, nodes []compactNo
 		for _, node := range chunk {
 			if !node.ParentID.Valid {
 				continue
+			}
+			if node.KindCode == compactKindFile && w.extensionTotals != nil {
+				w.recordExtension(node.Name, node.SizeBytes)
 			}
 			parentID := node.ParentID.Int64
 			total := w.folderTotals[parentID]
@@ -580,6 +592,10 @@ func (w *SnapshotWriter) Publish() error {
 	if err := w.writeFolderTotals(); err != nil {
 		_ = w.tx.Rollback()
 		return fmt.Errorf("write snapshot folder totals: %w", err)
+	}
+	if err := w.writeExtensionTotals(); err != nil {
+		_ = w.tx.Rollback()
+		return fmt.Errorf("write snapshot extension totals: %w", err)
 	}
 	if _, err := w.tx.Exec(`DROP TABLE IF EXISTS temp.` + nodeWriterStageTable); err != nil {
 		_ = w.tx.Rollback()
