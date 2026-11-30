@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -88,20 +89,44 @@ type SnapshotChange struct {
 }
 
 func (s *Store) CompareSnapshots(ctx context.Context, baseID, scanID int64, path string, limit, offset int) ([]SnapshotChange, error) {
-	// Relative paths are rebuilt from each snapshot because node IDs are local to a snapshot.
-	q := `WITH RECURSIVE tree(scan_id,node_id,name,kind,size_bytes,mtime_unix,path) AS (
- SELECT n.scan_id,n.node_id,n.name,n.kind,n.size_bytes,n.mtime_unix,r.root_path FROM nodes n JOIN scan_runs r ON r.id=n.scan_id WHERE n.parent_id IS NULL AND n.scan_id IN (?,?)
- UNION ALL SELECT n.scan_id,n.node_id,n.name,n.kind,n.size_bytes,n.mtime_unix,rtrim(t.path,?)||?||n.name FROM nodes n JOIN tree t ON n.scan_id=t.scan_id AND n.parent_id=t.node_id
- ), before AS (SELECT * FROM tree WHERE scan_id=?), after AS (SELECT * FROM tree WHERE scan_id=?), changes AS (
- SELECT coalesce(a.path,b.path) path,coalesce(a.kind,b.kind) kind,
- CASE WHEN b.path IS NULL THEN 'added' WHEN a.path IS NULL THEN 'removed' ELSE 'modified' END change,
- coalesce(b.size_bytes,0) before_bytes,coalesce(a.size_bytes,0) after_bytes
- FROM before b FULL OUTER JOIN after a ON a.path=b.path
- WHERE b.path IS NULL OR a.path IS NULL OR a.size_bytes<>b.size_bytes OR a.kind<>b.kind OR a.mtime_unix<>b.mtime_unix
- ) SELECT path,kind,change,before_bytes,after_bytes,after_bytes-before_bytes FROM changes
- WHERE path=? OR substr(path,1,length(?))=? ORDER BY abs(after_bytes-before_bytes) DESC,path ASC LIMIT ? OFFSET ?`
-	prefix := strings.TrimRight(path, string(filepath.Separator)) + string(filepath.Separator)
-	rows, err := s.db.QueryContext(ctx, q, baseID, scanID, string(filepath.Separator), string(filepath.Separator), baseID, scanID, path, prefix, prefix, limit, offset)
+	baseNodeID, err := s.comparisonNodeID(ctx, baseID, path)
+	if err != nil {
+		return nil, err
+	}
+	scanNodeID, err := s.comparisonNodeID(ctx, scanID, path)
+	if err != nil {
+		return nil, err
+	}
+
+	// Each snapshot has its own node IDs. Group their subtree entries by path.
+	// Pin the parent index so a recursive step never scans the entire snapshot.
+	const query = `
+		WITH RECURSIVE tree(scan_id, node_id, kind, size_bytes, mtime_unix, path) AS (
+			SELECT scan_id, node_id, kind, size_bytes, mtime_unix, ?5
+			FROM nodes WHERE (scan_id, node_id) IN (VALUES (?1, ?3), (?2, ?4))
+			UNION ALL
+			SELECT n.scan_id, n.node_id, n.kind, n.size_bytes, n.mtime_unix, rtrim(t.path, ?6) || ?6 || n.name
+			FROM tree t JOIN nodes n INDEXED BY idx_nodes_v2_scan_parent_name
+				ON n.scan_id=t.scan_id AND n.parent_id=t.node_id
+		), pairs AS (
+			SELECT path,
+				max(CASE WHEN scan_id=?1 THEN kind END) AS before_kind,
+				max(CASE WHEN scan_id=?2 THEN kind END) AS after_kind,
+				max(CASE WHEN scan_id=?1 THEN size_bytes END) AS before_bytes,
+				max(CASE WHEN scan_id=?2 THEN size_bytes END) AS after_bytes,
+				max(CASE WHEN scan_id=?1 THEN mtime_unix END) AS before_mtime,
+				max(CASE WHEN scan_id=?2 THEN mtime_unix END) AS after_mtime
+			FROM tree GROUP BY path
+		)
+		SELECT path, coalesce(after_kind, before_kind),
+			CASE WHEN before_kind IS NULL THEN 'added' WHEN after_kind IS NULL THEN 'removed' ELSE 'modified' END,
+			coalesce(before_bytes, 0), coalesce(after_bytes, 0),
+			coalesce(after_bytes, 0) - coalesce(before_bytes, 0) AS delta_bytes
+		FROM pairs
+		WHERE before_kind IS NOT after_kind OR before_bytes IS NOT after_bytes OR before_mtime IS NOT after_mtime
+		ORDER BY abs(delta_bytes) DESC, path ASC LIMIT ?7 OFFSET ?8
+	`
+	rows, err := s.db.QueryContext(ctx, query, baseID, scanID, baseNodeID, scanNodeID, path, string(filepath.Separator), limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("compare snapshots: %w", err)
 	}
@@ -117,4 +142,24 @@ func (s *Store) CompareSnapshots(ctx context.Context, baseID, scanID int64, path
 		items = append(items, c)
 	}
 	return items, rows.Err()
+}
+
+func (s *Store) comparisonNodeID(ctx context.Context, scanID int64, path string) (int64, error) {
+	root, id, err := s.resolveNodeID(ctx, scanID, path)
+	if errors.Is(err, ErrNotFound) {
+		// Node IDs start at one, so zero leaves the missing subtree out of the walk.
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	// Keep path matching case-sensitive even where filepath.Rel folds the root prefix.
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return 0, err
+	}
+	if filepath.Join(root, rel) != path {
+		return 0, nil
+	}
+	return id, nil
 }
