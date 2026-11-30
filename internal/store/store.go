@@ -105,15 +105,14 @@ type snapshotFolderTotal struct {
 }
 
 type SnapshotWriter struct {
-	tx              *sql.Tx
-	insert          *sql.Stmt
-	insertArgs      []any
-	scanID          int64
-	nextNodeID      int64
-	pathIDs         map[string]int64
-	writtenPaths    map[string]struct{}
-	referencedPaths map[string]struct{}
-	folderTotals    map[int64]snapshotFolderTotal
+	tx             *sql.Tx
+	insert         *sql.Stmt
+	insertArgs     []any
+	scanID         int64
+	nextNodeID     int64
+	pathIDs        map[string]int64
+	pendingParents map[string]struct{}
+	folderTotals   map[int64]snapshotFolderTotal
 }
 
 type compactNodeRow struct {
@@ -414,14 +413,13 @@ func (s *Store) BeginSnapshot(ctx context.Context, scanID int64) (*SnapshotWrite
 		return nil, fmt.Errorf("create node writer stage: %w", err)
 	}
 	return &SnapshotWriter{
-		tx:              tx,
-		insertArgs:      make([]any, 0, nodeRowsPerInsert*nodeInsertColumnCount),
-		scanID:          scanID,
-		nextNodeID:      1,
-		pathIDs:         map[string]int64{},
-		writtenPaths:    map[string]struct{}{},
-		referencedPaths: map[string]struct{}{},
-		folderTotals:    map[int64]snapshotFolderTotal{},
+		tx:             tx,
+		insertArgs:     make([]any, 0, nodeRowsPerInsert*nodeInsertColumnCount),
+		scanID:         scanID,
+		nextNodeID:     1,
+		pathIDs:        map[string]int64{},
+		pendingParents: map[string]struct{}{},
+		folderTotals:   map[int64]snapshotFolderTotal{},
 	}, nil
 }
 
@@ -430,26 +428,17 @@ func (w *SnapshotWriter) Write(ctx context.Context, nodes []Node) error {
 		return nil
 	}
 
-	for _, node := range nodes {
-		w.idForPath(node.Path)
-		w.writtenPaths[node.Path] = struct{}{}
-		if node.ParentPath != "" {
-			w.idForPath(node.ParentPath)
-			w.referencedPaths[node.ParentPath] = struct{}{}
-		}
-	}
-
 	stored := make([]compactNodeRow, 0, len(nodes))
 	for _, node := range nodes {
-		nodeID := w.idForPath(node.Path)
-
-		var parentID sql.NullInt64
-		if node.ParentPath != "" {
-			parentID = sql.NullInt64{Int64: w.idForPath(node.ParentPath), Valid: true}
-		}
 		kindCode, err := compactKindCode(node.Kind)
 		if err != nil {
 			return err
+		}
+		nodeID := w.idForPath(node.Path, false)
+
+		var parentID sql.NullInt64
+		if node.ParentPath != "" {
+			parentID = sql.NullInt64{Int64: w.idForPath(node.ParentPath, true), Valid: true}
 		}
 		stored = append(stored, compactNodeRow{
 			NodeID:         nodeID,
@@ -468,13 +457,19 @@ func (w *SnapshotWriter) Write(ctx context.Context, nodes []Node) error {
 	return w.writeCompactRows(ctx, stored)
 }
 
-func (w *SnapshotWriter) idForPath(path string) int64 {
+func (w *SnapshotWriter) idForPath(path string, parentReference bool) int64 {
 	if id, ok := w.pathIDs[path]; ok {
+		if !parentReference {
+			delete(w.pendingParents, path)
+		}
 		return id
 	}
 	id := w.nextNodeID
 	w.nextNodeID++
 	w.pathIDs[path] = id
+	if parentReference {
+		w.pendingParents[path] = struct{}{}
+	}
 	return id
 }
 
@@ -568,11 +563,9 @@ func (w *SnapshotWriter) Publish() error {
 	if w == nil {
 		return nil
 	}
-	for path := range w.referencedPaths {
-		if _, exists := w.writtenPaths[path]; !exists {
-			_ = w.tx.Rollback()
-			return fmt.Errorf("parent path %q was not written", path)
-		}
+	for path := range w.pendingParents {
+		_ = w.tx.Rollback()
+		return fmt.Errorf("parent path %q was not written", path)
 	}
 	if _, err := w.tx.Exec(`
 		INSERT INTO nodes(scan_id, node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink)
