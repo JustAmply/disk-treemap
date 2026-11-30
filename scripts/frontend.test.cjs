@@ -4,6 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const [appScript, exploreScript] = ['app.js', 'explore.js'].map(name => {
+  const filename = path.join(__dirname, '../web', name);
+  return new vm.Script(fs.readFileSync(filename, 'utf8'), { filename });
+});
+
 class Element {
   constructor() { this.value = ''; this.textContent = ''; this.hidden = false; this.disabled = false; this.dataset = {}; this.children = []; this.events = {}; this.scrollTop = 0; this.scrollHeight = 0; this.clientHeight = 0; }
   addEventListener(name, handler) { (this.events[name] ||= []).push(handler); }
@@ -19,7 +24,8 @@ class Element {
 class DocumentFragment extends Element {}
 
 const scan = (id) => ({ id, status: 'completed', total_bytes: 30, finished_at: '2026-11-16T00:00:00Z' });
-async function settle() { for (let i = 0; i < 8; i++) await new Promise(setImmediate); }
+// Fetch stubs resolve in microtasks before the next event-loop turn.
+function settle() { return new Promise(resolve => setImmediate(resolve)); }
 
 async function mount({ active = false, handler } = {}) {
   const elements = new Map();
@@ -54,14 +60,14 @@ async function mount({ active = false, handler } = {}) {
   const context = vm.createContext({ window, document: { getElementById: getElement, createElement: () => new Element(), createDocumentFragment: () => new DocumentFragment(), body: new Element() },
     console: { log() {}, warn() {} }, URL, URLSearchParams, AbortController, fetch, setTimeout: window.setTimeout, clearTimeout() {},
     Option: function(text, value) { this.textContent = text; this.value = value; } });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/app.js'), 'utf8'), context);
+  appScript.runInContext(context);
   window.DiskTreemapApp.renderBreadcrumb = () => {};
   window.DiskTreemapApp.renderTreemap = (_container, _tooltip, tree, options) => {
     const render = { tree, onFocus: options.onFocus, activePath: options.activePath };
     treemaps.push(render);
     return activePath => { render.activePath = activePath; };
   };
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/explore.js'), 'utf8'), context);
+  exploreScript.runInContext(context);
   await settle();
   return { el: getElement, requests, timers, treemaps };
 }

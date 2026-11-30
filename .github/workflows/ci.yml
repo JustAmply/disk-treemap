@@ -40,11 +40,8 @@ jobs:
             exit 1
           fi
 
-      - name: Check frontend syntax and behavior
-        run: |
-          node --check web/app.js
-          node --check web/explore.js
-          node --test scripts/frontend.test.cjs
+      - name: Run frontend regression tests
+        run: node --test scripts/frontend.test.cjs
       - name: Run Go tests with vet and race detection
         run: go test -vet=all -race -shuffle=on -coverprofile=coverage.out ./...
       - name: Report aggregate coverage
