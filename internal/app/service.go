@@ -208,16 +208,17 @@ func (s *Service) runScan(scanID int64, runCtx context.Context, runCancel contex
 	}
 	result, scanErr := scanner.Scan(scanCtx, func(node scan.NodeRecord) error {
 		storedNode := store.Node{
-			Path:           node.Path,
-			ParentPath:     node.ParentPath,
-			Name:           node.Name,
-			Kind:           node.Kind,
-			SizeBytes:      node.SizeBytes,
-			MtimeUnix:      node.MtimeUnix,
-			AllocatedBytes: node.AllocatedBytes,
-			Incomplete:     node.Incomplete,
-			Excluded:       node.Excluded,
-			Hardlink:       node.Hardlink,
+			Path:             node.Path,
+			ParentPath:       node.ParentPath,
+			Name:             node.Name,
+			Kind:             node.Kind,
+			SizeBytes:        node.SizeBytes,
+			MtimeUnix:        node.MtimeUnix,
+			AllocatedBytes:   node.AllocatedBytes,
+			DescendantDigest: node.DescendantDigest,
+			Incomplete:       node.Incomplete,
+			Excluded:         node.Excluded,
+			Hardlink:         node.Hardlink,
 		}
 
 		select {

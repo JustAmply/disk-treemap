@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,16 +13,17 @@ import (
 )
 
 type NodeRecord struct {
-	Path           string
-	ParentPath     string
-	Name           string
-	Kind           string
-	SizeBytes      int64
-	MtimeUnix      int64
-	AllocatedBytes *int64
-	Incomplete     bool
-	Excluded       bool
-	Hardlink       bool
+	Path             string
+	ParentPath       string
+	Name             string
+	Kind             string
+	SizeBytes        int64
+	MtimeUnix        int64
+	AllocatedBytes   *int64
+	DescendantDigest *[sha256.Size]byte
+	Incomplete       bool
+	Excluded         bool
+	Hardlink         bool
 }
 
 type Result struct {
@@ -201,10 +203,10 @@ func (s *Scanner) Scan(ctx context.Context, cb NodeCallback) (Result, error) {
 
 	state := newScanState(s.root)
 	emit := state.wrap(cb)
-	totalBytes, totalNodes, _, err := s.scanNode(ctx, s.root, "", nil, nil, s.dirLimiter, s.fileLimiter, emit, state)
+	result, err := s.scanNode(ctx, s.root, "", nil, s.dirLimiter, s.fileLimiter, emit, state)
 	return Result{
-		TotalBytes:      totalBytes,
-		TotalNodes:      totalNodes,
+		TotalBytes:      result.sizeBytes,
+		TotalNodes:      result.count,
 		WarningCount:    int64(len(state.warnings)),
 		Warnings:        state.warnings,
 		ExcludedCount:   state.excluded,
@@ -260,23 +262,20 @@ func (s *Scanner) scanNode(
 	ctx context.Context,
 	path, parentPath string,
 	entry fs.DirEntry,
-	knownInfo fs.FileInfo,
 	dirLimiter *concurrencyLimiter,
 	fileLimiter *concurrencyLimiter,
 	emit NodeCallback,
 	state *scanState,
-) (int64, int64, int64, error) {
+) (scannedNode, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, 0, 0, err
+		return scannedNode{}, err
 	}
 
 	var info fs.FileInfo
 	var err error
-	if knownInfo != nil {
-		info = knownInfo
-	} else if entry != nil {
+	if entry != nil {
 		if entry.Type()&os.ModeSymlink != 0 {
-			return 0, 0, 0, nil
+			return scannedNode{}, nil
 		}
 		info, err = entry.Info()
 	} else {
@@ -285,13 +284,13 @@ func (s *Scanner) scanNode(
 	if err != nil {
 		if isNonFatal(err) {
 			state.warn(path, "stat", err)
-			return 0, 0, 1, nil
+			return scannedNode{}, nil
 		}
-		return 0, 0, 0, fmt.Errorf("lstat %q: %w", path, err)
+		return scannedNode{}, fmt.Errorf("lstat %q: %w", path, err)
 	}
 
 	if info.Mode()&os.ModeSymlink != 0 {
-		return 0, 0, 0, nil
+		return scannedNode{}, nil
 	}
 
 	node := NodeRecord{
@@ -305,10 +304,7 @@ func (s *Scanner) scanNode(
 		node.Kind = "file"
 		node.SizeBytes = info.Size()
 		node.AllocatedBytes, node.Hardlink = state.allocation(info)
-		if err := emit(node); err != nil {
-			return 0, 0, 0, err
-		}
-		return node.SizeBytes, 1, 0, nil
+		return emitScannedNode(emit, node, 1)
 	}
 
 	entries, err := os.ReadDir(path)
@@ -316,37 +312,31 @@ func (s *Scanner) scanNode(
 		if isNonFatal(err) {
 			state.warn(path, "read_directory", err)
 			node.Kind = "dir"
-			node.SizeBytes = 0
-			if emitErr := emit(node); emitErr != nil {
-				return 0, 0, 0, emitErr
-			}
-			return 0, 1, 1, nil
+			return emitScannedNode(emit, node, 1)
 		}
-		return 0, 0, 0, fmt.Errorf("read dir %q: %w", path, err)
+		return scannedNode{}, fmt.Errorf("read dir %q: %w", path, err)
 	}
 
-	var totalSize int64
-	var totalNodes int64
-	var warningCount int64
 	var firstErr error
 	var mu sync.Mutex
 	var wg sync.WaitGroup
+	// ReadDir orders children by name. Each result stays in that order even
+	// when its scan finishes in a different worker.
+	children := make([]scannedNode, len(entries))
 
-	apply := func(sz, n, warnings int64, applyErr error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if applyErr != nil {
-			if firstErr == nil {
-				firstErr = applyErr
-			}
+	apply := func(index int, child scannedNode, applyErr error) {
+		if applyErr == nil {
+			children[index] = child
 			return
 		}
-		totalSize += sz
-		totalNodes += n
-		warningCount += warnings
+		mu.Lock()
+		defer mu.Unlock()
+		if firstErr == nil {
+			firstErr = applyErr
+		}
 	}
 
-	for _, childEntry := range entries {
+	for i, childEntry := range entries {
 		name := childEntry.Name()
 		childPath := filepath.Join(path, name)
 		if s.isExcluded(childPath, name) {
@@ -354,11 +344,8 @@ func (s *Scanner) scanNode(
 			if childEntry.IsDir() {
 				kind = "dir"
 			}
-			if err := emit(NodeRecord{Path: childPath, ParentPath: path, Name: name, Kind: kind, Excluded: true}); err != nil {
-				apply(0, 0, 0, err)
-			} else {
-				apply(0, 1, 0, nil)
-			}
+			child, err := emitScannedNode(emit, NodeRecord{Path: childPath, ParentPath: path, Name: name, Kind: kind, Excluded: true}, 1)
+			apply(i, child, err)
 			continue
 		}
 
@@ -368,39 +355,17 @@ func (s *Scanner) scanNode(
 
 		if fileLimiter != nil && !childEntry.IsDir() {
 			if err := fileLimiter.Acquire(ctx); err != nil {
-				apply(0, 0, 0, ctx.Err())
+				apply(i, scannedNode{}, err)
 				continue
 			}
 
 			wg.Add(1)
-			go func(p string, e fs.DirEntry) {
+			go func() {
 				defer wg.Done()
 				defer fileLimiter.Release()
-
-				info, infoErr := e.Info()
-				if infoErr != nil {
-					if isNonFatal(infoErr) {
-						state.warn(p, "stat", infoErr)
-						apply(0, 0, 1, nil)
-						return
-					}
-					apply(0, 0, 0, fmt.Errorf("lstat %q: %w", p, infoErr))
-					return
-				}
-
-				if info.Mode()&os.ModeSymlink != 0 {
-					return
-				}
-
-				if info.IsDir() {
-					sz, n, w, childErr := s.scanNode(ctx, p, path, e, info, dirLimiter, fileLimiter, emit, state)
-					apply(sz, n, w, childErr)
-					return
-				}
-
-				sz, n, w, childErr := s.scanNode(ctx, p, path, e, info, dirLimiter, fileLimiter, emit, state)
-				apply(sz, n, w, childErr)
-			}(childPath, childEntry)
+				child, err := s.scanNode(ctx, childPath, path, childEntry, dirLimiter, fileLimiter, emit, state)
+				apply(i, child, err)
+			}()
 			continue
 		}
 
@@ -413,31 +378,31 @@ func (s *Scanner) scanNode(
 
 		if spawned {
 			wg.Add(1)
-			go func(p string, e fs.DirEntry) {
+			go func() {
 				defer wg.Done()
 				defer dirLimiter.Release()
-				sz, n, w, childErr := s.scanNode(ctx, p, path, e, nil, dirLimiter, fileLimiter, emit, state)
-				apply(sz, n, w, childErr)
-			}(childPath, childEntry)
+				child, err := s.scanNode(ctx, childPath, path, childEntry, dirLimiter, fileLimiter, emit, state)
+				apply(i, child, err)
+			}()
 			continue
 		}
 
-		sz, n, w, childErr := s.scanNode(ctx, childPath, path, childEntry, nil, dirLimiter, fileLimiter, emit, state)
-		apply(sz, n, w, childErr)
+		child, err := s.scanNode(ctx, childPath, path, childEntry, dirLimiter, fileLimiter, emit, state)
+		apply(i, child, err)
 	}
 
 	wg.Wait()
 	if firstErr != nil {
-		return 0, 0, 0, firstErr
+		return scannedNode{}, firstErr
 	}
 
+	summary := summarizeChildren(children)
 	node.Kind = "dir"
-	node.SizeBytes = totalSize
-	if err := emit(node); err != nil {
-		return 0, 0, 0, err
+	node.SizeBytes = summary.sizeBytes
+	if summary.count != 0 {
+		node.DescendantDigest = &summary.digest
 	}
-
-	return totalSize, totalNodes + 1, warningCount, nil
+	return emitScannedNode(emit, node, summary.count+1)
 }
 
 func isNonFatal(err error) bool {

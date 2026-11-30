@@ -109,25 +109,32 @@ func (s *Store) CompareSnapshots(ctx context.Context, baseID, scanID int64, path
 
 	// Pair children by name under already matched parents. Carry directories and
 	// changed entries through the walk so unchanged files need no path or sort work.
+	// Older snapshots have no digest. In that case the join yields no row and
+	// the paired directories are walked normally.
+	const expandChildren = `CASE WHEN b.kind=2 AND a.kind=2 THEN COALESCE((
+		SELECT old.digest <> new.digest FROM directory_digests old
+		JOIN directory_digests new ON new.scan_id=?2 AND new.node_id=a.node_id
+		WHERE old.scan_id=?1 AND old.node_id=b.node_id
+	), 1) ELSE b.kind=2 OR a.kind=2 END`
 	const query = `
-		WITH RECURSIVE pairs(path, before_id, after_id, before_kind, after_kind, before_bytes, after_bytes, before_mtime, after_mtime) AS (
-			SELECT ?5, b.node_id, a.node_id, b.kind, a.kind, b.size_bytes, a.size_bytes, b.mtime_unix, a.mtime_unix
+		WITH RECURSIVE pairs(path, before_id, after_id, before_kind, after_kind, before_bytes, after_bytes, before_mtime, after_mtime, expand) AS (
+			SELECT ?5, b.node_id, a.node_id, b.kind, a.kind, b.size_bytes, a.size_bytes, b.mtime_unix, a.mtime_unix, ` + expandChildren + `
 			FROM (SELECT 1)
 			LEFT JOIN nodes b ON b.scan_id=?1 AND b.node_id=?3
 			LEFT JOIN nodes a ON a.scan_id=?2 AND a.node_id=?4
 			UNION ALL
 			SELECT rtrim(p.path, ?6) || ?6 || b.name, b.node_id, a.node_id, b.kind, a.kind,
-				b.size_bytes, a.size_bytes, b.mtime_unix, a.mtime_unix
+				b.size_bytes, a.size_bytes, b.mtime_unix, a.mtime_unix, ` + expandChildren + `
 			FROM pairs p
 			CROSS JOIN nodes b INDEXED BY idx_nodes_v2_scan_parent_name ON b.scan_id=?1 AND b.parent_id=p.before_id
 			LEFT JOIN nodes a INDEXED BY idx_nodes_v2_scan_parent_name ON a.scan_id=?2 AND a.parent_id=p.after_id AND a.name=b.name
-			WHERE (p.before_kind=2 OR p.after_kind=2)
+			WHERE p.expand
 				AND (b.kind=2 OR a.kind=2 OR b.kind IS NOT a.kind OR b.size_bytes IS NOT a.size_bytes OR b.mtime_unix IS NOT a.mtime_unix)
 			UNION ALL
-			SELECT rtrim(p.path, ?6) || ?6 || a.name, NULL, a.node_id, NULL, a.kind, NULL, a.size_bytes, NULL, a.mtime_unix
+			SELECT rtrim(p.path, ?6) || ?6 || a.name, NULL, a.node_id, NULL, a.kind, NULL, a.size_bytes, NULL, a.mtime_unix, a.kind=2
 			FROM pairs p
 			CROSS JOIN nodes a INDEXED BY idx_nodes_v2_scan_parent_name ON a.scan_id=?2 AND a.parent_id=p.after_id
-			WHERE (p.before_kind=2 OR p.after_kind=2) AND NOT EXISTS (
+			WHERE p.expand AND NOT EXISTS (
 				SELECT 1 FROM nodes b WHERE b.scan_id=?1 AND b.parent_id=p.before_id AND b.name=a.name
 			)
 		)

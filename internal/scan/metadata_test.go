@@ -66,8 +66,8 @@ func TestMissingEntryRecordsWarning(t *testing.T) {
 	root := t.TempDir()
 	filename := filepath.Join(root, "missing")
 	state := newScanState(root)
-	_, _, warnings, err := New(root, 1).scanNode(context.Background(), filename, root, nil, nil, nil, nil, func(NodeRecord) error { return nil }, state)
-	if err != nil || warnings != 1 || len(state.warnings) != 1 || state.warnings[0].Operation != "stat" {
-		t.Fatalf("warnings=%d err=%v details=%+v", warnings, err, state.warnings)
+	result, err := New(root, 1).scanNode(context.Background(), filename, root, nil, nil, nil, func(NodeRecord) error { return nil }, state)
+	if err != nil || result.count != 0 || len(state.warnings) != 1 || state.warnings[0].Operation != "stat" {
+		t.Fatalf("nodes=%d err=%v details=%+v", result.count, err, state.warnings)
 	}
 }

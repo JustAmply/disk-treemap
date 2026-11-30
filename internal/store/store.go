@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -71,16 +72,17 @@ type ScanOutcome struct {
 }
 
 type Node struct {
-	Path           string `json:"path"`
-	ParentPath     string `json:"parent_path"`
-	Name           string `json:"name"`
-	Kind           string `json:"type"`
-	SizeBytes      int64  `json:"size_bytes"`
-	MtimeUnix      int64  `json:"mtime_unix"`
-	AllocatedBytes *int64 `json:"allocated_bytes"`
-	Incomplete     bool   `json:"incomplete"`
-	Excluded       bool   `json:"excluded"`
-	Hardlink       bool   `json:"hardlink"`
+	Path             string             `json:"path"`
+	ParentPath       string             `json:"parent_path"`
+	Name             string             `json:"name"`
+	Kind             string             `json:"type"`
+	SizeBytes        int64              `json:"size_bytes"`
+	MtimeUnix        int64              `json:"mtime_unix"`
+	AllocatedBytes   *int64             `json:"allocated_bytes"`
+	DescendantDigest *[sha256.Size]byte `json:"-"`
+	Incomplete       bool               `json:"incomplete"`
+	Excluded         bool               `json:"excluded"`
+	Hardlink         bool               `json:"hardlink"`
 }
 
 type NodeQueryOptions struct {
@@ -105,28 +107,30 @@ type snapshotFolderTotal struct {
 }
 
 type SnapshotWriter struct {
-	tx              *sql.Tx
-	insert          *sql.Stmt
-	insertArgs      []any
-	scanID          int64
-	nextNodeID      int64
-	pathIDs         map[string]int64
-	pendingParents  map[string]struct{}
-	folderTotals    map[int64]snapshotFolderTotal
-	extensionTotals map[string]ChildAggregate
+	tx               *sql.Tx
+	insert           *sql.Stmt
+	insertArgs       []any
+	scanID           int64
+	nextNodeID       int64
+	pathIDs          map[string]int64
+	pendingParents   map[string]struct{}
+	folderTotals     map[int64]snapshotFolderTotal
+	extensionTotals  map[string]ChildAggregate
+	directoryDigests []directoryDigest
 }
 
 type compactNodeRow struct {
-	NodeID         int64
-	ParentID       sql.NullInt64
-	Name           string
-	KindCode       int
-	SizeBytes      int64
-	MtimeUnix      int64
-	AllocatedBytes *int64
-	Incomplete     bool
-	Excluded       bool
-	Hardlink       bool
+	NodeID           int64
+	ParentID         sql.NullInt64
+	Name             string
+	KindCode         int
+	SizeBytes        int64
+	MtimeUnix        int64
+	AllocatedBytes   *int64
+	DescendantDigest *[sha256.Size]byte
+	Incomplete       bool
+	Excluded         bool
+	Hardlink         bool
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -217,6 +221,12 @@ func (s *Store) Init(ctx context.Context) error {
 			file_count INTEGER NOT NULL,
 			total_bytes INTEGER NOT NULL,
 			PRIMARY KEY (scan_id, extension)
+		) WITHOUT ROWID;`,
+		`CREATE TABLE IF NOT EXISTS directory_digests (
+			scan_id INTEGER NOT NULL REFERENCES scan_runs(id) ON DELETE CASCADE,
+			node_id INTEGER NOT NULL,
+			digest BLOB NOT NULL,
+			PRIMARY KEY (scan_id, node_id)
 		) WITHOUT ROWID;`,
 	}
 
@@ -451,16 +461,17 @@ func (w *SnapshotWriter) Write(ctx context.Context, nodes []Node) error {
 			parentID = sql.NullInt64{Int64: w.idForPath(node.ParentPath, true), Valid: true}
 		}
 		stored = append(stored, compactNodeRow{
-			NodeID:         nodeID,
-			ParentID:       parentID,
-			Name:           node.Name,
-			KindCode:       kindCode,
-			SizeBytes:      node.SizeBytes,
-			MtimeUnix:      node.MtimeUnix,
-			AllocatedBytes: node.AllocatedBytes,
-			Incomplete:     node.Incomplete,
-			Excluded:       node.Excluded,
-			Hardlink:       node.Hardlink,
+			NodeID:           nodeID,
+			ParentID:         parentID,
+			Name:             node.Name,
+			KindCode:         kindCode,
+			SizeBytes:        node.SizeBytes,
+			MtimeUnix:        node.MtimeUnix,
+			AllocatedBytes:   node.AllocatedBytes,
+			DescendantDigest: node.DescendantDigest,
+			Incomplete:       node.Incomplete,
+			Excluded:         node.Excluded,
+			Hardlink:         node.Hardlink,
 		})
 	}
 
@@ -489,6 +500,9 @@ func (w *SnapshotWriter) writeCompactRows(ctx context.Context, nodes []compactNo
 			return err
 		}
 		for _, node := range chunk {
+			if node.KindCode == compactKindDir && node.DescendantDigest != nil {
+				w.directoryDigests = append(w.directoryDigests, directoryDigest{nodeID: node.NodeID, sum: *node.DescendantDigest})
+			}
 			if !node.ParentID.Valid {
 				continue
 			}
@@ -596,6 +610,10 @@ func (w *SnapshotWriter) Publish() error {
 	if err := w.writeExtensionTotals(); err != nil {
 		_ = w.tx.Rollback()
 		return fmt.Errorf("write snapshot extension totals: %w", err)
+	}
+	if err := w.writeDirectoryDigests(); err != nil {
+		_ = w.tx.Rollback()
+		return fmt.Errorf("write snapshot directory digests: %w", err)
 	}
 	if _, err := w.tx.Exec(`DROP TABLE IF EXISTS temp.` + nodeWriterStageTable); err != nil {
 		_ = w.tx.Rollback()
