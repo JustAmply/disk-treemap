@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"time"
 )
 
 type NodeRecord struct {
@@ -71,10 +70,12 @@ type AdjustableConcurrency interface {
 }
 
 type concurrencyLimiter struct {
-	mu    sync.Mutex
-	limit int
-	inUse int
-	max   int
+	mu        sync.Mutex
+	limit     int
+	inUse     int
+	max       int
+	waiting   int
+	available chan struct{}
 }
 
 func newConcurrencyLimiter(limit, max int) *concurrencyLimiter {
@@ -87,30 +88,43 @@ func newConcurrencyLimiter(limit, max int) *concurrencyLimiter {
 	if limit > max {
 		limit = max
 	}
-	return &concurrencyLimiter{limit: limit, max: max}
+	return &concurrencyLimiter{limit: limit, max: max, available: make(chan struct{}, 1)}
 }
 
 func (l *concurrencyLimiter) Acquire(ctx context.Context) error {
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	l.mu.Lock()
+	defer l.mu.Unlock()
 
 	for {
 		if err := ctx.Err(); err != nil {
+			l.notifyWaiterLocked()
 			return err
 		}
 
-		l.mu.Lock()
 		if l.inUse < l.limit {
 			l.inUse++
-			l.mu.Unlock()
+			l.notifyWaiterLocked()
 			return nil
 		}
+		l.waiting++
 		l.mu.Unlock()
 
 		select {
-		case <-ticker.C:
+		case <-l.available:
 		case <-ctx.Done():
-			return ctx.Err()
+		}
+		l.mu.Lock()
+		l.waiting--
+	}
+}
+
+// Wake one waiter at a time. An awakened waiter passes on the notification
+// if capacity remains, including when its context has been cancelled.
+func (l *concurrencyLimiter) notifyWaiterLocked() {
+	if l.waiting > 0 && l.inUse < l.limit {
+		select {
+		case l.available <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -130,6 +144,7 @@ func (l *concurrencyLimiter) Release() {
 	defer l.mu.Unlock()
 	if l.inUse > 0 {
 		l.inUse--
+		l.notifyWaiterLocked()
 	}
 }
 
@@ -143,6 +158,7 @@ func (l *concurrencyLimiter) SetLimit(limit int) int {
 		limit = l.max
 	}
 	l.limit = limit
+	l.notifyWaiterLocked()
 	return l.limit
 }
 

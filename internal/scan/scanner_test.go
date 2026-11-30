@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -194,7 +196,84 @@ func TestScannerAllowsAdaptiveConcurrencyLimitChanges(t *testing.T) {
 	}
 }
 
-func writeSizedFile(t *testing.T, path string, size int) {
+func TestConcurrencyLimiterWakesWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		limiter := newConcurrencyLimiter(0, 3)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cancelled := make(chan error, 1)
+		go func() { cancelled <- limiter.Acquire(ctx) }()
+
+		acquired := make(chan error, 3)
+		for range 3 {
+			go func() { acquired <- limiter.Acquire(context.Background()) }()
+		}
+		synctest.Wait()
+		startedAt := time.Now()
+		limiter.SetLimit(3)
+		cancel()
+		if err := <-cancelled; err == nil {
+			limiter.Release()
+		} else if !errors.Is(err, context.Canceled) {
+			t.Fatalf("acquire returned %v", err)
+		}
+		for range 3 {
+			if err := <-acquired; err != nil {
+				t.Fatal(err)
+			}
+		}
+		go func() { acquired <- limiter.Acquire(context.Background()) }()
+		synctest.Wait()
+		limiter.Release()
+		if err := <-acquired; err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(startedAt); elapsed != 0 {
+			t.Fatalf("waking waiters advanced the clock by %s", elapsed)
+		}
+	})
+}
+
+func BenchmarkScan(b *testing.B) {
+	for _, shape := range []struct {
+		name string
+		dirs int
+	}{
+		{name: "wide", dirs: 1},
+		{name: "nested", dirs: 16},
+	} {
+		b.Run(shape.name, func(b *testing.B) {
+			const fileCount = 1024
+			root := b.TempDir()
+			for dirIndex := range shape.dirs {
+				dir := root
+				if shape.dirs > 1 {
+					dir = filepath.Join(root, fmt.Sprintf("dir-%d", dirIndex))
+					if err := os.Mkdir(dir, 0o755); err != nil {
+						b.Fatal(err)
+					}
+				}
+				for i := range fileCount / shape.dirs {
+					writeSizedFile(b, filepath.Join(dir, fmt.Sprintf("file-%d.bin", i)), 1)
+				}
+			}
+			for _, concurrency := range []int{1, 16} {
+				b.Run(fmt.Sprintf("concurrency-%d", concurrency), func(b *testing.B) {
+					scanner := New(root, concurrency)
+					ctx := context.Background()
+					for b.Loop() {
+						result, err := scanner.Scan(ctx, func(NodeRecord) error { return nil })
+						if err != nil || result.TotalBytes != fileCount {
+							b.Fatalf("scan result %+v, error %v", result, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func writeSizedFile(t testing.TB, path string, size int) {
 	t.Helper()
 	data := make([]byte, size)
 	if err := os.WriteFile(path, data, 0o644); err != nil {
