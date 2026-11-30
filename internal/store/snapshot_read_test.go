@@ -32,6 +32,7 @@ func TestRootSearchKeepsFilteredOrderAndPaths(t *testing.T) {
 		{"size_asc", []string{second, first}},
 		{"name_asc", []string{second, first}},
 		{"name_desc", []string{first, other}},
+		{"invalid", []string{first, other}},
 	} {
 		t.Run(tt.sort, func(t *testing.T) {
 			opts := NodeQueryOptions{Limit: 2, Offset: 1, Extension: ".bin", ModifiedBefore: 2, Sort: tt.sort}
@@ -90,9 +91,9 @@ func TestRootSearchKeepsSuffixMatchingWithExtensionCandidates(t *testing.T) {
 }
 
 func BenchmarkSnapshotReads(b *testing.B) {
-	st := newTestStoreForBenchmark(b)
+	st := newTestStore(b)
 	root := b.TempDir()
-	scanID := insertCompletedScanBenchmark(b, st, root, benchmarkSnapshotNodes(root, 60, 100))
+	scanID := insertCompletedScan(b, st, root, benchmarkSnapshotNodes(root, 60, 100))
 
 	for _, tt := range []struct {
 		name string
@@ -130,12 +131,12 @@ func BenchmarkSnapshotReads(b *testing.B) {
 }
 
 func BenchmarkSearchLargeSnapshotRoot(b *testing.B) {
-	st := newTestStoreForBenchmark(b)
+	st := newTestStore(b)
 	root := b.TempDir()
 	parent := filepath.Join(root, "dir-010")
 	rare := Node{Path: filepath.Join(parent, "asset.uncommon"), ParentPath: parent, Name: "asset.uncommon", Kind: "file"}
 	nodes := benchmarkSnapshotNodes(root, 60, 1000)
-	scanID := insertCompletedScanBenchmark(b, st, root, append(nodes, rare))
+	scanID := insertCompletedScan(b, st, root, append(nodes, rare))
 	for _, tt := range []struct {
 		name      string
 		extension string

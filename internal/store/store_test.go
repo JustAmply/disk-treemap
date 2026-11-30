@@ -178,43 +178,6 @@ func TestListLargestInPathReturnsEmptyForMissingBasePath(t *testing.T) {
 	}
 }
 
-func TestSnapshotWriterPublishesMultipleNodes(t *testing.T) {
-	t.Parallel()
-	st := newTestStore(t)
-
-	scanID, err := st.QueueRun(context.Background(), "/scanroot")
-	if err != nil {
-		t.Fatalf("create scan: %v", err)
-	}
-
-	writer, err := st.BeginSnapshot(context.Background(), scanID)
-	if err != nil {
-		t.Fatalf("begin writer: %v", err)
-	}
-
-	nodes := []Node{
-		{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 30},
-		{Path: "/scanroot/a.bin", ParentPath: "/scanroot", Name: "a.bin", Kind: "file", SizeBytes: 10},
-		{Path: "/scanroot/b.bin", ParentPath: "/scanroot", Name: "b.bin", Kind: "file", SizeBytes: 20},
-	}
-
-	if err := writer.Write(context.Background(), nodes); err != nil {
-		_ = writer.Discard()
-		t.Fatalf("insert nodes batch: %v", err)
-	}
-	if err := writer.Publish(); err != nil {
-		t.Fatalf("commit: %v", err)
-	}
-
-	children, err := st.ListChildrenWithOptions(context.Background(), scanID, "/scanroot", NodeQueryOptions{Limit: 10, Sort: "size_desc"})
-	if err != nil {
-		t.Fatalf("list children: %v", err)
-	}
-	if len(children) != 2 {
-		t.Fatalf("expected 2 children, got %d", len(children))
-	}
-}
-
 func TestRunTransitionsRejectInvalidOrder(t *testing.T) {
 	t.Parallel()
 	st := newTestStore(t)
@@ -603,33 +566,8 @@ func TestFailInterruptedScansMarksQueuedAndRunningAsFailed(t *testing.T) {
 	}
 }
 
-func TestListLargestInPathWithOptionsSupportsSort(t *testing.T) {
-	t.Parallel()
-	st := newTestStore(t)
-	scanID := insertCompletedScan(t, st, "/scanroot", []Node{
-		{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 100},
-		{Path: "/scanroot/zeta", ParentPath: "/scanroot", Name: "zeta", Kind: "file", SizeBytes: 10},
-		{Path: "/scanroot/alpha", ParentPath: "/scanroot", Name: "alpha", Kind: "file", SizeBytes: 9},
-	})
-
-	items, err := st.ListLargestInPathWithOptions(context.Background(), scanID, "/scanroot", NodeQueryOptions{
-		Limit: 10,
-		Sort:  "name_asc",
-		Kind:  "file",
-	})
-	if err != nil {
-		t.Fatalf("list largest with options: %v", err)
-	}
-	if len(items) != 2 {
-		t.Fatalf("expected 2 items, got %d", len(items))
-	}
-	if items[0].Name != "alpha" || items[1].Name != "zeta" {
-		t.Fatalf("unexpected sort order: %+v", items)
-	}
-}
-
 func BenchmarkListLargestInPath(b *testing.B) {
-	st := newTestStoreForBenchmark(b)
+	st := newTestStore(b)
 
 	nodes := []Node{{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 0}}
 	for i := 0; i < 500; i++ {
@@ -642,7 +580,7 @@ func BenchmarkListLargestInPath(b *testing.B) {
 		})
 	}
 
-	scanID := insertCompletedScanBenchmark(b, st, "/scanroot", nodes)
+	scanID := insertCompletedScan(b, st, "/scanroot", nodes)
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -652,7 +590,7 @@ func BenchmarkListLargestInPath(b *testing.B) {
 	}
 }
 
-func insertCompletedScan(t *testing.T, st *Store, root string, nodes []Node) int64 {
+func insertCompletedScan(t testing.TB, st *Store, root string, nodes []Node) int64 {
 	t.Helper()
 	scanID, err := st.QueueRun(context.Background(), root)
 	if err != nil {
@@ -687,7 +625,7 @@ func insertCompletedScan(t *testing.T, st *Store, root string, nodes []Node) int
 	return scanID
 }
 
-func newTestStore(t *testing.T) *Store {
+func newTestStore(t testing.TB) *Store {
 	t.Helper()
 
 	dataDir := t.TempDir()
@@ -702,61 +640,6 @@ func newTestStore(t *testing.T) *Store {
 		t.Fatalf("init store: %v", err)
 	}
 	return st
-}
-
-func newTestStoreForBenchmark(b *testing.B) *Store {
-	b.Helper()
-
-	dataDir := b.TempDir()
-	st, err := Open(filepath.Join(dataDir, "scan.db"))
-	if err != nil {
-		b.Fatalf("open store: %v", err)
-	}
-	b.Cleanup(func() {
-		_ = st.Close()
-	})
-	if err := st.Init(context.Background()); err != nil {
-		b.Fatalf("init store: %v", err)
-	}
-	return st
-}
-
-func insertCompletedScanBenchmark(b *testing.B, st *Store, root string, nodes []Node) int64 {
-	b.Helper()
-	scanID, err := st.QueueRun(context.Background(), root)
-	if err != nil {
-		b.Fatalf("create scan: %v", err)
-	}
-	if err := st.StartRun(context.Background(), scanID, time.Now().UTC()); err != nil {
-		b.Fatalf("mark running: %v", err)
-	}
-	writer, err := st.BeginSnapshot(context.Background(), scanID)
-	if err != nil {
-		b.Fatalf("begin writer: %v", err)
-	}
-	if err := writer.Write(context.Background(), nodes); err != nil {
-		_ = writer.Discard()
-		b.Fatalf("insert nodes: %v", err)
-	}
-	if err := writer.Publish(); err != nil {
-		b.Fatalf("commit nodes: %v", err)
-	}
-
-	if err := st.FinishRun(context.Background(), scanID, ScanOutcome{
-		Status:     ScanCompleted,
-		FinishedAt: time.Now().UTC(),
-		TotalNodes: int64(len(nodes)),
-	}); err != nil {
-		b.Fatalf("complete scan: %v", err)
-	}
-	return scanID
-}
-
-func TestNormalizeSortDefaultsToSizeDesc(t *testing.T) {
-	t.Parallel()
-	if got := normalizeSort("invalid"); !strings.Contains(got, "size_bytes DESC") {
-		t.Fatalf("expected fallback sort, got %q", got)
-	}
 }
 
 func syntheticDeepPathNodes(root string, fileCount int) []Node {

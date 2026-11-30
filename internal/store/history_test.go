@@ -75,7 +75,7 @@ func TestCompareSnapshotsInSubtree(t *testing.T) {
 }
 
 func BenchmarkCompareSnapshots(b *testing.B) {
-	st := newTestStoreForBenchmark(b)
+	st := newTestStore(b)
 	root := b.TempDir()
 	makeNodes := func(changed bool) []Node {
 		nodes := []Node{{Path: root, Name: filepath.Base(root), Kind: "dir"}}
@@ -94,8 +94,8 @@ func BenchmarkCompareSnapshots(b *testing.B) {
 		}
 		return nodes
 	}
-	before := insertCompletedScanBenchmark(b, st, root, makeNodes(false))
-	after := insertCompletedScanBenchmark(b, st, root, makeNodes(true))
+	before := insertCompletedScan(b, st, root, makeNodes(false))
+	after := insertCompletedScan(b, st, root, makeNodes(true))
 
 	for _, tt := range []struct {
 		name string

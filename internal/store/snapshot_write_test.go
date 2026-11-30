@@ -13,7 +13,7 @@ func BenchmarkWriteSnapshot(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		b.StopTimer()
-		st := newTestStoreForBenchmark(b)
+		st := newTestStore(b)
 		id, err := st.QueueRun(ctx, root)
 		if err != nil {
 			b.Fatal(err)
