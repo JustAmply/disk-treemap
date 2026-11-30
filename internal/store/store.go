@@ -17,12 +17,17 @@ import (
 
 const (
 	sqliteMaxBindParameters = 32766
-	nodeInsertColumnCount   = 10
+	nodeInsertColumnCount   = 7
 	nodeRowsPerInsert       = 256
 	nodeWriterStageTable    = "node_writer_stage"
 
 	compactKindFile = 1
 	compactKindDir  = 2
+
+	stagedKindMask   = 0b11
+	stagedIncomplete = 1 << 2
+	stagedExcluded   = 1 << 3
+	stagedHardlink   = 1 << 4
 )
 
 type Store struct {
@@ -423,13 +428,10 @@ func (s *Store) BeginSnapshot(ctx context.Context, scanID int64) (*SnapshotWrite
 			node_id INTEGER NOT NULL,
 			parent_id INTEGER,
 			name TEXT NOT NULL,
-			kind INTEGER NOT NULL,
+			attributes INTEGER NOT NULL,
 			size_bytes INTEGER NOT NULL,
 			mtime_unix INTEGER NOT NULL,
-			allocated_bytes INTEGER,
-			incomplete INTEGER NOT NULL DEFAULT 0,
-			excluded INTEGER NOT NULL DEFAULT 0,
-			hardlink INTEGER NOT NULL DEFAULT 0
+			allocated_bytes INTEGER
 		)
 	`); err != nil {
 		_ = tx.Rollback()
@@ -532,7 +534,17 @@ func (w *SnapshotWriter) writeCompactRows(ctx context.Context, nodes []compactNo
 func (w *SnapshotWriter) writeCompactChunk(ctx context.Context, nodes []compactNodeRow) error {
 	args := w.insertArgs[:0]
 	for _, node := range nodes {
-		args = append(args, node.NodeID, nullableNullInt64(node.ParentID), node.Name, node.KindCode, node.SizeBytes, node.MtimeUnix, node.AllocatedBytes, node.Incomplete, node.Excluded, node.Hardlink)
+		attributes := node.KindCode
+		if node.Incomplete {
+			attributes |= stagedIncomplete
+		}
+		if node.Excluded {
+			attributes |= stagedExcluded
+		}
+		if node.Hardlink {
+			attributes |= stagedHardlink
+		}
+		args = append(args, node.NodeID, nullableNullInt64(node.ParentID), node.Name, attributes, node.SizeBytes, node.MtimeUnix, node.AllocatedBytes)
 	}
 	defer clear(args)
 
@@ -558,9 +570,9 @@ func (w *SnapshotWriter) writeCompactChunk(ctx context.Context, nodes []compactN
 }
 
 func nodeInsertSQL(rows int) string {
-	const values = "(?,?,?,?,?,?,?,?,?,?)"
+	const values = "(?,?,?,?,?,?,?)"
 	return `INSERT INTO ` + nodeWriterStageTable +
-		`(node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink) VALUES ` +
+		`(node_id, parent_id, name, attributes, size_bytes, mtime_unix, allocated_bytes) VALUES ` +
 		values + strings.Repeat(","+values, rows-1)
 }
 
@@ -600,10 +612,11 @@ func (w *SnapshotWriter) Publish() error {
 	}
 	if _, err := w.tx.Exec(`
 		INSERT INTO nodes(scan_id, node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink)
-		SELECT ?, node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink
+		SELECT ?, node_id, parent_id, name, attributes & ?, size_bytes, mtime_unix, allocated_bytes,
+			(attributes & ?) <> 0, (attributes & ?) <> 0, (attributes & ?) <> 0
 		FROM `+nodeWriterStageTable+`
 		ORDER BY node_id
-	`, w.scanID); err != nil {
+	`, w.scanID, stagedKindMask, stagedIncomplete, stagedExcluded, stagedHardlink); err != nil {
 		_ = w.tx.Rollback()
 		return fmt.Errorf("materialize staged nodes: %w", err)
 	}
