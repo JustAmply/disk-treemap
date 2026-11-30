@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
+	"math"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -10,10 +13,19 @@ import (
 // Keep materialization bounded for snapshots with many distinct extensions.
 const snapshotExtensionLimit = 4096
 
+// Store node IDs only for rare extensions. Common extensions can still use the
+// sorted size index to find a page without sorting a large candidate set.
+const indexedExtensionFileLimit = 128
+
 type ExtensionSummary struct {
 	Extension  string `json:"extension"`
 	Count      int64  `json:"count"`
 	TotalBytes int64  `json:"total_bytes"`
+}
+
+type snapshotExtensionTotal struct {
+	ChildAggregate
+	nodeIDs []byte
 }
 
 func fileExtension(name string) string { return strings.ToLower(filepath.Ext(name)) }
@@ -25,32 +37,77 @@ func addExtensionTotal(groups map[string]ChildAggregate, ext string, size int64)
 	groups[ext] = total
 }
 
-func (w *SnapshotWriter) recordExtension(name string, size int64) {
+func (w *SnapshotWriter) recordExtension(name string, size, nodeID int64) {
 	ext := fileExtension(name)
+	total, present := w.extensionTotals[ext]
 	if len(w.extensionTotals) >= snapshotExtensionLimit {
-		if _, present := w.extensionTotals[ext]; !present {
+		if !present {
 			w.extensionTotals = nil
 			return
 		}
 	}
-	addExtensionTotal(w.extensionTotals, ext, size)
+	total.Count++
+	total.TotalBytes += size
+	if total.Count <= indexedExtensionFileLimit {
+		total.nodeIDs = binary.AppendUvarint(total.nodeIDs, uint64(nodeID))
+	} else {
+		total.nodeIDs = nil
+	}
+	w.extensionTotals[ext] = total
 }
 
 func (w *SnapshotWriter) writeExtensionTotals() error {
 	if w.extensionTotals == nil {
 		return nil
 	}
-	stmt, err := w.tx.Prepare(`INSERT INTO extension_totals(scan_id, extension, file_count, total_bytes) VALUES(?, ?, ?, ?)`)
+	stmt, err := w.tx.Prepare(`INSERT INTO extension_totals(scan_id, extension, file_count, total_bytes, node_ids) VALUES(?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for ext, total := range w.extensionTotals {
-		if _, err := stmt.Exec(w.scanID, ext, total.Count, total.TotalBytes); err != nil {
+		if _, err := stmt.Exec(w.scanID, ext, total.Count, total.TotalBytes, total.nodeIDs); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *Store) initExtensionCandidates(ctx context.Context) error {
+	exists, err := s.tableHasColumn(ctx, "extension_totals", "node_ids")
+	if err != nil || exists {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `ALTER TABLE extension_totals ADD COLUMN node_ids BLOB`)
+	return err
+}
+
+func extensionSearchKey(extension string) string {
+	if !strings.HasPrefix(extension, ".") || strings.ContainsAny(extension, `/\`) {
+		return ""
+	}
+	// Compound suffixes use the final extension as a superset. The SQL search
+	// still checks the full suffix and SQLite's case-folding semantics.
+	return strings.ToLower(extension[strings.LastIndexByte(extension, '.'):])
+}
+
+func decodeExtensionNodeIDs(payload []byte, count int64) ([]int64, error) {
+	if count < 1 || count > indexedExtensionFileLimit {
+		return nil, fmt.Errorf("invalid snapshot extension node count: %d", count)
+	}
+	ids := make([]int64, 0, count)
+	for len(payload) > 0 {
+		id, n := binary.Uvarint(payload)
+		if n <= 0 || id == 0 || id > math.MaxInt64 {
+			return nil, fmt.Errorf("invalid snapshot extension node ID")
+		}
+		ids = append(ids, int64(id))
+		payload = payload[n:]
+	}
+	if int64(len(ids)) != count {
+		return nil, fmt.Errorf("snapshot extension has %d indexed nodes, expected %d", len(ids), count)
+	}
+	return ids, nil
 }
 
 func (s *Store) SummarizeExtensions(ctx context.Context, scanID int64, path string, opts NodeQueryOptions) ([]ExtensionSummary, error) {

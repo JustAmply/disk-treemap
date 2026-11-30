@@ -53,6 +53,42 @@ func TestRootSearchKeepsFilteredOrderAndPaths(t *testing.T) {
 	}
 }
 
+func TestRootSearchKeepsSuffixMatchingWithExtensionCandidates(t *testing.T) {
+	st := newTestStore(t)
+	root := t.TempDir()
+	nodes := []Node{{Path: root, Name: filepath.Base(root), Kind: "dir"}}
+	for _, name := range []string{"package.tar.GZ", "other.gz", "upper.Ä", "lower.ä"} {
+		nodes = append(nodes, Node{Path: filepath.Join(root, name), ParentPath: root, Name: name, Kind: "file"})
+	}
+	scanID := insertCompletedScan(t, st, root, nodes)
+	for _, state := range []string{"indexed", "legacy"} {
+		t.Run(state, func(t *testing.T) {
+			if state == "legacy" {
+				if _, err := st.db.ExecContext(t.Context(), `DELETE FROM extension_totals WHERE scan_id=?`, scanID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, tt := range []struct{ extension, want string }{
+				{".tar.gz", "package.tar.GZ"},
+				{".ä", "lower.ä"},
+				{".Ä", "upper.Ä"},
+				{".absent", ""},
+			} {
+				items, err := st.ListLargestInPathWithOptions(t.Context(), scanID, root, NodeQueryOptions{Extension: tt.extension})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tt.want == "" && len(items) == 0 {
+					continue
+				}
+				if len(items) != 1 || items[0].Name != tt.want {
+					t.Fatalf("extension %q: got %+v, want %q", tt.extension, items, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkSnapshotReads(b *testing.B) {
 	st := newTestStoreForBenchmark(b)
 	root := b.TempDir()
@@ -96,14 +132,29 @@ func BenchmarkSnapshotReads(b *testing.B) {
 func BenchmarkSearchLargeSnapshotRoot(b *testing.B) {
 	st := newTestStoreForBenchmark(b)
 	root := b.TempDir()
-	scanID := insertCompletedScanBenchmark(b, st, root, benchmarkSnapshotNodes(root, 60, 1000))
-	opts := NodeQueryOptions{Limit: 101, Kind: "file", Extension: ".bin"}
-	b.ReportAllocs()
-	for b.Loop() {
-		items, err := st.ListLargestInPathWithOptions(b.Context(), scanID, root, opts)
-		if err != nil || len(items) != opts.Limit {
-			b.Fatalf("got %d entries, want %d, error %v", len(items), opts.Limit, err)
-		}
+	parent := filepath.Join(root, "dir-010")
+	rare := Node{Path: filepath.Join(parent, "asset.uncommon"), ParentPath: parent, Name: "asset.uncommon", Kind: "file"}
+	nodes := benchmarkSnapshotNodes(root, 60, 1000)
+	scanID := insertCompletedScanBenchmark(b, st, root, append(nodes, rare))
+	for _, tt := range []struct {
+		name      string
+		extension string
+		want      int
+	}{
+		{"common", ".bin", 101},
+		{"rare", ".uncommon", 1},
+		{"missing", ".missing", 0},
+	} {
+		b.Run(tt.name, func(b *testing.B) {
+			opts := NodeQueryOptions{Limit: 101, Kind: "file", Extension: tt.extension}
+			b.ReportAllocs()
+			for b.Loop() {
+				items, err := st.ListLargestInPathWithOptions(b.Context(), scanID, root, opts)
+				if err != nil || len(items) != tt.want {
+					b.Fatalf("got %d entries, want %d, error %v", len(items), tt.want, err)
+				}
+			}
+		})
 	}
 }
 

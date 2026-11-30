@@ -115,7 +115,7 @@ type SnapshotWriter struct {
 	pathIDs          map[string]int64
 	pendingParents   map[string]struct{}
 	folderTotals     map[int64]snapshotFolderTotal
-	extensionTotals  map[string]ChildAggregate
+	extensionTotals  map[string]snapshotExtensionTotal
 	directoryDigests []directoryDigest
 }
 
@@ -220,6 +220,7 @@ func (s *Store) Init(ctx context.Context) error {
 			extension TEXT NOT NULL,
 			file_count INTEGER NOT NULL,
 			total_bytes INTEGER NOT NULL,
+			node_ids BLOB,
 			PRIMARY KEY (scan_id, extension)
 		) WITHOUT ROWID;`,
 		`CREATE TABLE IF NOT EXISTS directory_digests (
@@ -237,6 +238,9 @@ func (s *Store) Init(ctx context.Context) error {
 	}
 	if err := s.initNodeMetadata(ctx); err != nil {
 		return err
+	}
+	if err := s.initExtensionCandidates(ctx); err != nil {
+		return fmt.Errorf("init extension candidates: %w", err)
 	}
 	if err := s.initScanDiagnostics(ctx); err != nil {
 		return err
@@ -439,7 +443,7 @@ func (s *Store) BeginSnapshot(ctx context.Context, scanID int64) (*SnapshotWrite
 		pathIDs:         map[string]int64{},
 		pendingParents:  map[string]struct{}{},
 		folderTotals:    map[int64]snapshotFolderTotal{},
-		extensionTotals: map[string]ChildAggregate{"": {}},
+		extensionTotals: map[string]snapshotExtensionTotal{"": {}},
 	}, nil
 }
 
@@ -507,7 +511,7 @@ func (w *SnapshotWriter) writeCompactRows(ctx context.Context, nodes []compactNo
 				continue
 			}
 			if node.KindCode == compactKindFile && w.extensionTotals != nil {
-				w.recordExtension(node.Name, node.SizeBytes)
+				w.recordExtension(node.Name, node.SizeBytes, node.NodeID)
 			}
 			parentID := node.ParentID.Int64
 			total := w.folderTotals[parentID]
@@ -923,7 +927,11 @@ func (s *Store) ListLargestInPathWithOptions(ctx context.Context, scanID int64, 
 		opts.Limit = 100
 	}
 
-	rootPath, baseID, err := s.resolveNodeID(ctx, scanID, basePath)
+	root, err := s.lookupSnapshotRoot(ctx, scanID, extensionSearchKey(opts.Extension))
+	var baseID int64
+	if err == nil {
+		baseID, err = s.resolveSnapshotPath(ctx, scanID, root, basePath)
+	}
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return []Node{}, nil
@@ -933,8 +941,19 @@ func (s *Store) ListLargestInPathWithOptions(ctx context.Context, scanID int64, 
 
 	var query string
 	var args []any
+	rootPath := root.path
 	if filepath.Clean(basePath) == rootPath {
-		query, args = largestAtRootQuery(scanID, baseID, opts)
+		if root.extensionCount.Valid && root.extensionCount.Int64 == 0 {
+			return []Node{}, nil
+		}
+		var candidates []int64
+		if len(root.extensionIDs) != 0 {
+			candidates, err = decodeExtensionNodeIDs(root.extensionIDs, root.extensionCount.Int64)
+			if err != nil {
+				return nil, err
+			}
+		}
+		query, args = largestAtRootQuery(scanID, baseID, opts, candidates)
 	} else {
 		baseRelPrefix, err := descendantRelPrefix(rootPath, basePath)
 		if err != nil {
@@ -964,7 +983,7 @@ func (s *Store) ListLargestInPathWithOptions(ctx context.Context, scanID int64, 
 	return items, nil
 }
 
-func largestAtRootQuery(scanID, rootID int64, opts NodeQueryOptions) (string, []any) {
+func largestAtRootQuery(scanID, rootID int64, opts NodeQueryOptions, candidateIDs []int64) (string, []any) {
 	// A snapshot is one tree. Use the scan-wide size index to find the page
 	// before reconstructing paths for its entries.
 	sortClause := normalizeSort(opts.Sort)
@@ -972,9 +991,20 @@ func largestAtRootQuery(scanID, rootID int64, opts NodeQueryOptions) (string, []
 	query.WriteString(`
 		WITH RECURSIVE candidates AS (
 			SELECT node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink
-			FROM nodes WHERE scan_id=?1 AND node_id<>?2
+			FROM nodes
 	`)
+	if len(candidateIDs) > 0 {
+		// Use direct primary-key lookups for the small candidate set.
+		query.WriteString(" NOT INDEXED")
+	}
+	query.WriteString(" WHERE scan_id=?1 AND node_id<>?2")
 	args := []any{scanID, rootID}
+	if len(candidateIDs) > 0 {
+		query.WriteString(" AND node_id IN (" + strings.Join(makePlaceholders(len(candidateIDs)), ",") + ")")
+		for _, id := range candidateIDs {
+			args = append(args, id)
+		}
+	}
 	appendCompactNodeFilters(&query, &args, opts)
 	query.WriteString(" ORDER BY " + sortClause + " LIMIT ? OFFSET ?")
 	query.WriteString(`
@@ -1024,33 +1054,63 @@ func largestInSubtreeQuery(scanID, baseID int64, baseRelPrefix string, opts Node
 	return query.String(), args
 }
 
-func (s *Store) resolveNodeID(ctx context.Context, scanID int64, requestedPath string) (string, int64, error) {
-	var rootPath string
-	var rootID int64
-	err := s.db.QueryRowContext(ctx, `
-		SELECT r.root_path, n.node_id
+type snapshotRoot struct {
+	path           string
+	id             int64
+	extensionCount sql.NullInt64
+	extensionIDs   []byte
+}
+
+func (s *Store) lookupSnapshotRoot(ctx context.Context, scanID int64, extension string) (snapshotRoot, error) {
+	const rootSource = `
 		FROM scan_runs r JOIN nodes n ON n.scan_id=r.id AND n.parent_id IS NULL
-		WHERE r.id=? LIMIT 1
-	`, scanID).Scan(&rootPath, &rootID)
+	`
+	var root snapshotRoot
+	var err error
+	if extension == "" {
+		err = s.db.QueryRowContext(ctx, `SELECT r.root_path, n.node_id`+rootSource+`WHERE r.id=? LIMIT 1`, scanID).Scan(&root.path, &root.id)
+	} else {
+		// A complete tally can prove absence. A missing tally or candidate
+		// list leaves the regular search available for older snapshots.
+		err = s.db.QueryRowContext(ctx, `
+			SELECT r.root_path, n.node_id,
+				CASE WHEN complete.scan_id IS NOT NULL THEN COALESCE(ext.file_count, 0) END, ext.node_ids`+rootSource+`
+			LEFT JOIN extension_totals complete ON complete.scan_id=r.id AND complete.extension=''
+			LEFT JOIN extension_totals ext ON ext.scan_id=r.id AND ext.extension=?2
+			WHERE r.id=?1 LIMIT 1
+		`, scanID, extension).Scan(&root.path, &root.id, &root.extensionCount, &root.extensionIDs)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", 0, ErrNotFound
+		return snapshotRoot{}, ErrNotFound
 	}
 	if err != nil {
-		return "", 0, fmt.Errorf("get snapshot root: %w", err)
+		return snapshotRoot{}, fmt.Errorf("get snapshot root: %w", err)
 	}
+	root.path = filepath.Clean(root.path)
+	return root, nil
+}
 
-	cleanRoot := filepath.Clean(rootPath)
+func (s *Store) resolveNodeID(ctx context.Context, scanID int64, requestedPath string) (string, int64, error) {
+	root, err := s.lookupSnapshotRoot(ctx, scanID, "")
+	if err != nil {
+		return "", 0, err
+	}
+	id, err := s.resolveSnapshotPath(ctx, scanID, root, requestedPath)
+	return root.path, id, err
+}
+
+func (s *Store) resolveSnapshotPath(ctx context.Context, scanID int64, root snapshotRoot, requestedPath string) (int64, error) {
 	cleanRequested := filepath.Clean(requestedPath)
-	rel, err := filepath.Rel(cleanRoot, cleanRequested)
+	rel, err := filepath.Rel(root.path, cleanRequested)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", 0, ErrNotFound
+		return 0, ErrNotFound
 	}
 
 	if rel == "." {
-		return cleanRoot, rootID, nil
+		return root.id, nil
 	}
 
-	currentID := rootID
+	currentID := root.id
 	for _, name := range strings.Split(rel, string(filepath.Separator)) {
 		if name == "" || name == "." {
 			continue
@@ -1062,14 +1122,14 @@ func (s *Store) resolveNodeID(ctx context.Context, scanID int64, requestedPath s
 		`, scanID, currentID, name).Scan(&nextID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
-				return "", 0, ErrNotFound
+				return 0, ErrNotFound
 			}
-			return "", 0, fmt.Errorf("resolve node path: %w", err)
+			return 0, fmt.Errorf("resolve node path: %w", err)
 		}
 		currentID = nextID
 	}
 
-	return cleanRoot, currentID, nil
+	return currentID, nil
 }
 
 func (s *Store) getCompactNodeRow(ctx context.Context, scanID, nodeID int64) (compactNodeRow, error) {
