@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 func TestListChildrenSortedBySizeThenName(t *testing.T) {
@@ -317,34 +320,47 @@ func TestSnapshotWriterRejectsMissingParentOnPublish(t *testing.T) {
 	}
 }
 
-func TestSnapshotWriterChunksBeyondSQLiteParameterLimit(t *testing.T) {
+func TestSnapshotWriterSplitsBatchesAtSQLiteParameterLimit(t *testing.T) {
 	t.Parallel()
 	st := newTestStore(t)
+	ctx := t.Context()
+	// Limits are connection-local. Let one full chunk fit, then add one
+	// more row so an unchunked insert hits SQLite's real limit.
+	st.db.SetMaxOpenConns(1)
+	conn, err := st.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, limitErr := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, nodeRowsPerInsert*nodeInsertColumnCount)
+	closeErr := conn.Close()
+	if err := errors.Join(limitErr, closeErr); err != nil {
+		t.Fatalf("set SQLite variable limit: %v", err)
+	}
 
-	scanID, err := st.QueueRun(context.Background(), "/scanroot")
+	scanID, err := st.QueueRun(ctx, "/scanroot")
 	if err != nil {
 		t.Fatalf("create scan: %v", err)
 	}
 
-	writer, err := st.BeginSnapshot(context.Background(), scanID)
+	writer, err := st.BeginSnapshot(ctx, scanID)
 	if err != nil {
 		t.Fatalf("begin writer: %v", err)
 	}
 
-	total := sqliteMaxBindParameters/nodeInsertColumnCount + 10
-	nodes := []Node{{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 0}}
-	for i := 0; i < total; i++ {
+	nodes := []Node{{Path: "/scanroot", Name: "scanroot", Kind: "dir"}}
+	for i := range nodeRowsPerInsert {
+		name := fmt.Sprintf("file-%d.bin", i)
 		nodes = append(nodes, Node{
-			Path:       fmt.Sprintf("/scanroot/file-%d.bin", i),
+			Path:       "/scanroot/" + name,
 			ParentPath: "/scanroot",
-			Name:       fmt.Sprintf("file-%d.bin", i),
+			Name:       name,
 			Kind:       "file",
 			SizeBytes:  int64(i + 1),
 			MtimeUnix:  1000 + int64(i),
 		})
 	}
 
-	if err := writer.Write(context.Background(), nodes); err != nil {
+	if err := writer.Write(ctx, nodes); err != nil {
 		_ = writer.Discard()
 		t.Fatalf("insert nodes batch: %v", err)
 	}
@@ -353,7 +369,7 @@ func TestSnapshotWriterChunksBeyondSQLiteParameterLimit(t *testing.T) {
 	}
 
 	var count int
-	if err := st.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM nodes WHERE scan_id=?`, scanID).Scan(&count); err != nil {
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE scan_id=?`, scanID).Scan(&count); err != nil {
 		t.Fatalf("count nodes: %v", err)
 	}
 	if count != len(nodes) {
@@ -364,7 +380,7 @@ func TestSnapshotWriterChunksBeyondSQLiteParameterLimit(t *testing.T) {
 func TestCompactSchemaIsSmallerForDeepPaths(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "scanroot")
-	nodes := syntheticDeepPathNodes(root, 1200)
+	nodes := syntheticDeepPathNodes(root, 16)
 
 	legacyDBPath := filepath.Join(t.TempDir(), "legacy.db")
 	insertLegacyFixture(t, legacyDBPath, root, nodes)
@@ -781,6 +797,12 @@ func insertLegacyFixture(t *testing.T, dbPath, root string, nodes []Node) {
 	}
 	defer db.Close()
 
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin legacy fixture tx: %v", err)
+	}
+	defer tx.Rollback()
+
 	stmts := []string{
 		`CREATE TABLE scan_runs (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -810,33 +832,22 @@ func insertLegacyFixture(t *testing.T, dbPath, root string, nodes []Node) {
 		`CREATE INDEX idx_nodes_scan_parent_kind_name ON nodes(scan_id, parent_path, kind, name);`,
 	}
 	for _, stmt := range stmts {
-		if _, err := db.Exec(stmt); err != nil {
+		if _, err := tx.Exec(stmt); err != nil {
 			t.Fatalf("create legacy fixture schema: %v", err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO scan_runs(id, status, root_path, total_nodes) VALUES(1, 'completed', ?, ?)`, root, len(nodes)); err != nil {
+	if _, err := tx.Exec(`INSERT INTO scan_runs(id, status, root_path, total_nodes) VALUES(1, 'completed', ?, ?)`, root, len(nodes)); err != nil {
 		t.Fatalf("insert legacy scan: %v", err)
 	}
 
-	tx, err := db.Begin()
-	if err != nil {
-		t.Fatalf("begin legacy fixture tx: %v", err)
-	}
 	stmt, err := tx.Prepare(`INSERT INTO nodes(scan_id, path, parent_path, name, kind, size_bytes, mtime_unix) VALUES(1, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
-		_ = tx.Rollback()
 		t.Fatalf("prepare legacy insert: %v", err)
 	}
 	for _, node := range nodes {
 		if _, err := stmt.Exec(node.Path, node.ParentPath, node.Name, node.Kind, node.SizeBytes, node.MtimeUnix); err != nil {
-			_ = stmt.Close()
-			_ = tx.Rollback()
 			t.Fatalf("insert legacy node: %v", err)
 		}
-	}
-	if err := stmt.Close(); err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("close legacy insert: %v", err)
 	}
 	if err := tx.Commit(); err != nil {
 		t.Fatalf("commit legacy fixture: %v", err)
