@@ -3,13 +3,16 @@ package app
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	"github.com/justamply/disk-treemap/internal/scan"
 	"github.com/justamply/disk-treemap/internal/store"
 	"github.com/justamply/disk-treemap/internal/testsupport"
-	"testing"
 )
 
 func TestCancelScanPreservesPreviousSnapshot(t *testing.T) {
+	t.Parallel()
 	root, data := t.TempDir(), t.TempDir()
 	st := testsupport.OpenStore(t, data)
 	previous := testsupport.CompletedScan(t, st, root, []store.Node{{Path: root, Name: "root", Kind: "dir"}})
@@ -30,7 +33,7 @@ func TestCancelScanPreservesPreviousSnapshot(t *testing.T) {
 	if err := svc.CancelScan(id); err != nil {
 		t.Fatal(err)
 	}
-	run := testsupport.WaitForTerminalScan(t, id, func() (store.ScanRun, error) { return st.GetScanRun(context.Background(), id) })
+	run := waitForScanRun(t, svc, id, 5*time.Second)
 	if run.Status != store.ScanCancelled {
 		t.Fatalf("got %s", run.Status)
 	}

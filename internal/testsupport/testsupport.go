@@ -87,16 +87,10 @@ func CompletedScan(t testing.TB, st *store.Store, root string, nodes []store.Nod
 }
 
 // WaitForTerminalScan polls getRun until the scan reports a terminal
-// status (completed or failed).
+// status (completed, failed, or cancelled).
 func WaitForTerminalScan(t *testing.T, scanID int64, getRun func() (store.ScanRun, error)) store.ScanRun {
 	t.Helper()
-	return WaitForTerminalScanWithin(t, scanID, getRun, 5*time.Second)
-}
-
-// WaitForTerminalScanWithin uses a caller-supplied deadline for slower scan fixtures.
-func WaitForTerminalScanWithin(t *testing.T, scanID int64, getRun func() (store.ScanRun, error), timeout time.Duration) store.ScanRun {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(5 * time.Second)
 	var lastRun store.ScanRun
 	var lastErr error
 	for time.Now().Before(deadline) {

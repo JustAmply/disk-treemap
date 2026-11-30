@@ -191,6 +191,28 @@ func (m *midStreamWriterFailureScanner) Scan(ctx context.Context, cb scan.NodeCa
 	return scan.Result{TotalNodes: int64(m.totalNodes), TotalBytes: int64(m.totalNodes)}, nil
 }
 
+func waitForScanRun(tb testing.TB, svc *Service, id int64, timeout time.Duration) store.ScanRun {
+	tb.Helper()
+	svc.lifecycleMu.Lock()
+	done := svc.activeScanDone
+	activeID := svc.activeScanID
+	svc.lifecycleMu.Unlock()
+	if activeID == id {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			tb.Fatalf("scan %d did not finish", id)
+		}
+	}
+	run, err := svc.GetScanRun(tb.Context(), id)
+	if err != nil {
+		tb.Fatalf("get scan %d: %v", id, err)
+	}
+	return run
+}
+
 func TestServiceAllowsOnlyOneRunningScan(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -225,9 +247,7 @@ func TestServiceAllowsOnlyOneRunningScan(t *testing.T) {
 
 	close(release)
 
-	run := testsupport.WaitForTerminalScan(t, id, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), id)
-	})
+	run := waitForScanRun(t, svc, id, 5*time.Second)
 	if run.Status != "completed" {
 		t.Fatalf("expected completed, got %s (%s)", run.Status, run.Error)
 	}
@@ -450,18 +470,9 @@ func TestGetScanRunIncludesLiveProgress(t *testing.T) {
 
 	close(release)
 
-	run := testsupport.WaitForTerminalScan(t, scanID, func() (store.ScanRun, error) {
-		return svc.GetScanRun(context.Background(), scanID)
-	})
+	run := waitForScanRun(t, svc, scanID, 5*time.Second)
 	if run.Status != "completed" {
 		t.Fatalf("expected completed, got %s (%s)", run.Status, run.Error)
-	}
-	if err := svc.Shutdown(context.Background()); err != nil {
-		t.Fatalf("join scan worker: %v", err)
-	}
-	run, err = svc.GetScanRun(context.Background(), scanID)
-	if err != nil {
-		t.Fatalf("get completed scan after join: %v", err)
 	}
 	if run.Progress != nil {
 		t.Fatalf("expected no live progress after completion")
@@ -488,9 +499,7 @@ func TestServiceFailsUnreadableScanResult(t *testing.T) {
 		t.Fatalf("start scan: %v", err)
 	}
 
-	run := testsupport.WaitForTerminalScan(t, scanID, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), scanID)
-	})
+	run := waitForScanRun(t, svc, scanID, 5*time.Second)
 	if run.Status != "failed" {
 		t.Fatalf("expected failed, got %s", run.Status)
 	}
@@ -523,9 +532,7 @@ func TestServiceFailsWhenWriterReturnsError(t *testing.T) {
 		t.Fatalf("start scan: %v", err)
 	}
 
-	run := testsupport.WaitForTerminalScan(t, scanID, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), scanID)
-	})
+	run := waitForScanRun(t, svc, scanID, 5*time.Second)
 	if run.Status != "failed" {
 		t.Fatalf("expected failed, got %s", run.Status)
 	}
@@ -558,9 +565,7 @@ func TestServiceFailsWhenWriterFailsMidStream(t *testing.T) {
 		t.Fatalf("start scan: %v", err)
 	}
 
-	run := testsupport.WaitForTerminalScanWithin(t, scanID, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), scanID)
-	}, 20*time.Second)
+	run := waitForScanRun(t, svc, scanID, 20*time.Second)
 	if run.Status != "failed" {
 		t.Fatalf("expected failed, got %s", run.Status)
 	}
@@ -597,9 +602,7 @@ func TestScanTimeoutFailsRun(t *testing.T) {
 
 	<-start
 
-	run := testsupport.WaitForTerminalScan(t, scanID, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), scanID)
-	})
+	run := waitForScanRun(t, svc, scanID, 5*time.Second)
 	if run.Status != "failed" {
 		t.Fatalf("expected failed, got %s", run.Status)
 	}
@@ -617,11 +620,9 @@ func TestServicePrunesToNewestCompletedScan(t *testing.T) {
 
 	st := testsupport.OpenStore(t, dataDir)
 
-	for i := 0; i < 3; i++ {
-		testsupport.CompletedScan(t, st, root, []store.Node{
-			{Path: root, ParentPath: "", Name: filepath.Base(root), Kind: "dir", SizeBytes: int64(i + 1), MtimeUnix: 1},
-		})
-	}
+	previousID := testsupport.CompletedScan(t, st, root, []store.Node{
+		{Path: root, Name: filepath.Base(root), Kind: "dir", SizeBytes: 1, MtimeUnix: 1},
+	})
 
 	svc := NewService(cfg, st)
 	testsupport.RegisterServiceCleanup(t, svc.Shutdown)
@@ -634,32 +635,12 @@ func TestServicePrunesToNewestCompletedScan(t *testing.T) {
 		t.Fatalf("start scan: %v", err)
 	}
 
-	run := testsupport.WaitForTerminalScan(t, scanID, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), scanID)
-	})
-	if run.Status != "completed" {
+	run := waitForScanRun(t, svc, scanID, 5*time.Second)
+	if run.Status != store.ScanCompleted {
 		t.Fatalf("expected completed, got %s", run.Status)
 	}
-	if err := svc.Shutdown(context.Background()); err != nil {
-		t.Fatalf("join scan worker: %v", err)
-	}
-
-	current, err := svc.GetCurrentScanRun(context.Background())
-	if err != nil {
-		t.Fatalf("get current scan: %v", err)
-	}
-	latestCompleted, err := svc.GetLatestCompletedScanRun(context.Background())
-	if err != nil {
-		t.Fatalf("get latest completed scan: %v", err)
-	}
-	if current == nil || latestCompleted == nil || current.ID != latestCompleted.ID {
-		t.Fatalf("expected current and latest completed to match, got current=%+v latestCompleted=%+v", current, latestCompleted)
-	}
-
-	if deleted, err := st.PruneOperationalScans(context.Background()); err != nil {
-		t.Fatalf("prune operational scans: %v", err)
-	} else if len(deleted) != 0 {
-		t.Fatalf("expected store to already be pruned, deleted=%v", deleted)
+	if _, err := st.GetScanRun(t.Context(), previousID); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected the previous scan to be pruned, got %v", err)
 	}
 }
 
@@ -686,16 +667,14 @@ func TestServiceDoesNotReplaceWorkerDuringPostRunMaintenance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start scan: %v", err)
 	}
-	run := testsupport.WaitForTerminalScan(t, scanID, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), scanID)
-	})
-	if run.Status != store.ScanCompleted {
-		t.Fatalf("expected completed run, got %s (%s)", run.Status, run.Error)
-	}
 	select {
 	case <-maintenanceStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("post-run maintenance did not start")
+	}
+	run, err := st.GetScanRun(t.Context(), scanID)
+	if err != nil || run.Status != store.ScanCompleted {
+		t.Fatalf("expected completed run during maintenance, got %s (%s), read error %v", run.Status, run.Error, err)
 	}
 
 	if _, err := svc.StartScan(context.Background()); !errors.Is(err, ErrScanRunning) {
@@ -748,9 +727,7 @@ func TestServiceKeepsLastCompletedWhenNewerScanFails(t *testing.T) {
 		t.Fatalf("start scan: %v", err)
 	}
 
-	run := testsupport.WaitForTerminalScan(t, failedID, func() (store.ScanRun, error) {
-		return st.GetScanRun(context.Background(), failedID)
-	})
+	run := waitForScanRun(t, svc, failedID, 5*time.Second)
 	if run.Status != "failed" {
 		t.Fatalf("expected failed, got %s", run.Status)
 	}

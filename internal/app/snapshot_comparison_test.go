@@ -105,21 +105,9 @@ func captureSnapshot(tb testing.TB, svc *Service) int64 {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	svc.lifecycleMu.Lock()
-	done := svc.activeScanDone
-	svc.lifecycleMu.Unlock()
-	if done != nil {
-		timer := time.NewTimer(90 * time.Second)
-		defer timer.Stop()
-		select {
-		case <-done:
-		case <-timer.C:
-			tb.Fatalf("scan %d did not finish", id)
-		}
-	}
-	run, err := svc.GetScanRun(tb.Context(), id)
-	if err != nil || run.Status != store.ScanCompleted {
-		tb.Fatalf("scan %d status %s, error %q, read error %v", id, run.Status, run.Error, err)
+	run := waitForScanRun(tb, svc, id, 90*time.Second)
+	if run.Status != store.ScanCompleted {
+		tb.Fatalf("scan %d status %s, error %q", id, run.Status, run.Error)
 	}
 	return id
 }
