@@ -161,15 +161,7 @@ func (v *folderView) read(ctx context.Context, scanID int64, request FolderViewR
 		return FolderViewResponse{}, err
 	}
 
-	currentNode, err := v.store.GetNode(ctx, scanID, normalized.Path)
-	if err != nil {
-		return FolderViewResponse{}, err
-	}
-	items, err := v.store.ListChildrenWithOptions(ctx, scanID, normalized.Path, normalized.storeOptions())
-	if err != nil {
-		return FolderViewResponse{}, err
-	}
-	aggregate, err := v.store.AggregateChildrenWithOptions(ctx, scanID, normalized.Path, normalized.storeOptionsWithoutLimit())
+	currentNode, items, aggregate, err := v.store.ReadFolderPage(ctx, scanID, normalized.Path, normalized.storeOptions())
 	if err != nil {
 		return FolderViewResponse{}, err
 	}
@@ -246,13 +238,6 @@ func (request FolderViewRequest) storeOptions() store.NodeQueryOptions {
 		MinSize:        request.MinSize,
 		Sort:           request.Sort,
 	}
-}
-
-func (request FolderViewRequest) storeOptionsWithoutLimit() store.NodeQueryOptions {
-	options := request.storeOptions()
-	options.Limit = 0
-	options.Offset = 0
-	return options
 }
 
 func summarizeFolderView(current store.Node, items []store.Node, aggregate store.ChildAggregate, request FolderViewRequest) FolderViewSummary {

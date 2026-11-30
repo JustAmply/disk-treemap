@@ -766,7 +766,10 @@ func (s *Store) GetNode(ctx context.Context, scanID int64, path string) (Node, e
 	if err != nil {
 		return Node{}, err
 	}
+	return s.getNodeByID(ctx, scanID, nodeID, rootPath, path)
+}
 
+func (s *Store) getNodeByID(ctx context.Context, scanID, nodeID int64, rootPath, path string) (Node, error) {
 	row, err := s.getCompactNodeRow(ctx, scanID, nodeID)
 	if err != nil {
 		return Node{}, err
@@ -776,12 +779,36 @@ func (s *Store) GetNode(ctx context.Context, scanID int64, path string) (Node, e
 	return compactRowToNode(cleanPath, compactParentPath(rootPath, cleanPath), row), nil
 }
 
+func (s *Store) ReadFolderPage(ctx context.Context, scanID int64, path string, opts NodeQueryOptions) (Node, []Node, ChildAggregate, error) {
+	rootPath, id, err := s.resolveNodeID(ctx, scanID, path)
+	if err != nil {
+		return Node{}, nil, ChildAggregate{}, err
+	}
+	items, err := s.listChildrenByID(ctx, scanID, id, path, opts)
+	if err != nil {
+		return Node{}, nil, ChildAggregate{}, err
+	}
+	total, err := s.aggregateChildrenByID(ctx, scanID, id, opts)
+	if err != nil {
+		return Node{}, nil, ChildAggregate{}, err
+	}
+	// Read the folder last so a concurrent prune cannot yield an empty page.
+	folder, err := s.getNodeByID(ctx, scanID, id, rootPath, path)
+	if err != nil {
+		return Node{}, nil, ChildAggregate{}, err
+	}
+	return folder, items, total, nil
+}
+
 func (s *Store) AggregateChildrenWithOptions(ctx context.Context, scanID int64, parentPath string, opts NodeQueryOptions) (ChildAggregate, error) {
 	_, parentID, err := s.resolveNodeID(ctx, scanID, parentPath)
 	if err != nil {
 		return ChildAggregate{}, err
 	}
+	return s.aggregateChildrenByID(ctx, scanID, parentID, opts)
+}
 
+func (s *Store) aggregateChildrenByID(ctx context.Context, scanID, parentID int64, opts NodeQueryOptions) (ChildAggregate, error) {
 	const liveAggregate = `
 		SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
 		FROM nodes
@@ -807,13 +834,16 @@ func (s *Store) AggregateChildrenWithOptions(ctx context.Context, scanID int64, 
 }
 
 func (s *Store) ListChildrenWithOptions(ctx context.Context, scanID int64, parentPath string, opts NodeQueryOptions) ([]Node, error) {
-	if opts.Limit <= 0 {
-		opts.Limit = 500
-	}
-
 	_, parentID, err := s.resolveNodeID(ctx, scanID, parentPath)
 	if err != nil {
 		return nil, err
+	}
+	return s.listChildrenByID(ctx, scanID, parentID, parentPath, opts)
+}
+
+func (s *Store) listChildrenByID(ctx context.Context, scanID, parentID int64, parentPath string, opts NodeQueryOptions) ([]Node, error) {
+	if opts.Limit <= 0 {
+		opts.Limit = 500
 	}
 
 	sortClause := normalizeSort(opts.Sort)
