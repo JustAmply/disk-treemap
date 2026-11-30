@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/justamply/disk-treemap/internal/scan"
@@ -419,64 +420,47 @@ func TestServiceShutdownReturnsContextErrorOnTimeout(t *testing.T) {
 
 func TestGetScanRunIncludesLiveProgress(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-	filePath := filepath.Join(root, "example.bin")
+	synctest.Test(t, func(t *testing.T) {
+		root, dataDir := t.TempDir(), t.TempDir()
+		filePath := filepath.Join(root, "example.bin")
+		cfg := testsupport.TestConfig(root, dataDir)
+		svc := NewService(cfg, testsupport.OpenStore(t, dataDir))
+		testsupport.RegisterServiceCleanup(t, svc.Shutdown)
+		reached := make(chan struct{})
+		release := make(chan struct{})
+		svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
+			return &progressScanner{root: root, firstPath: filePath, reached: reached, release: release}
+		})
 
-	cfg := testsupport.TestConfig(root, dataDir)
-	cfg.ScanProgressInterval = 10 * time.Millisecond
+		scanID, err := svc.StartScan(t.Context())
+		if err != nil {
+			t.Fatalf("start scan: %v", err)
+		}
 
-	st := testsupport.OpenStore(t, dataDir)
+		select {
+		case <-reached:
+		case <-time.After(2 * time.Second):
+			t.Fatal("scan did not reach first progress point")
+		}
 
-	svc := NewService(cfg, st)
-	testsupport.RegisterServiceCleanup(t, svc.Shutdown)
-	reached := make(chan struct{})
-	release := make(chan struct{})
-	svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
-		return &progressScanner{root: root, firstPath: filePath, reached: reached, release: release}
+		synctest.Wait()
+		time.Sleep(cfg.ScanProgressInterval)
+		synctest.Wait()
+		run, err := svc.GetScanRun(t.Context(), scanID)
+		close(release)
+		if err != nil {
+			t.Fatalf("get scan run: %v", err)
+		}
+		p := run.Progress
+		if run.Status != store.ScanRunning || p == nil || p.ScannedNodes != 1 || p.ScannedFiles != 1 || p.ScannedBytes != 42 || p.CurrentPath != filePath {
+			t.Fatalf("expected one 42-byte file at %q in the running scan, got %s with progress %+v", filePath, run.Status, p)
+		}
+
+		run = waitForScanRun(t, svc, scanID, 5*time.Second)
+		if run.Status != store.ScanCompleted || run.Progress != nil {
+			t.Fatalf("expected completed without live progress, got %s (%s) with progress %+v", run.Status, run.Error, run.Progress)
+		}
 	})
-
-	scanID, err := svc.StartScan(context.Background())
-	if err != nil {
-		t.Fatalf("start scan: %v", err)
-	}
-
-	select {
-	case <-reached:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("scan did not reach first progress point")
-	}
-
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		run, getErr := svc.GetScanRun(context.Background(), scanID)
-		if getErr != nil {
-			t.Fatalf("get scan run: %v", getErr)
-		}
-		if run.Progress != nil && run.Progress.ScannedNodes >= 1 {
-			if run.Progress.ScannedFiles != 1 {
-				t.Fatalf("expected scanned files=1, got %d", run.Progress.ScannedFiles)
-			}
-			if run.Progress.ScannedBytes != 42 {
-				t.Fatalf("expected scanned bytes=42, got %d", run.Progress.ScannedBytes)
-			}
-			if run.Progress.CurrentPath != filePath {
-				t.Fatalf("expected current path %q, got %q", filePath, run.Progress.CurrentPath)
-			}
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	close(release)
-
-	run := waitForScanRun(t, svc, scanID, 5*time.Second)
-	if run.Status != "completed" {
-		t.Fatalf("expected completed, got %s (%s)", run.Status, run.Error)
-	}
-	if run.Progress != nil {
-		t.Fatalf("expected no live progress after completion")
-	}
 }
 
 func TestServiceFailsUnreadableScanResult(t *testing.T) {
@@ -579,36 +563,32 @@ func TestServiceFailsWhenWriterFailsMidStream(t *testing.T) {
 
 func TestScanTimeoutFailsRun(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		root, dataDir := t.TempDir(), t.TempDir()
+		cfg := testsupport.TestConfig(root, dataDir)
+		cfg.ScanTimeout = 100 * time.Millisecond
+		svc := NewService(cfg, testsupport.OpenStore(t, dataDir))
+		testsupport.RegisterServiceCleanup(t, svc.Shutdown)
+		start := make(chan struct{})
+		svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
+			return &blockingScanner{root: root, start: start, release: make(chan struct{})}
+		})
 
-	cfg := testsupport.TestConfig(root, dataDir)
-	cfg.ScanTimeout = 100 * time.Millisecond
+		scanID, err := svc.StartScan(t.Context())
+		if err != nil {
+			t.Fatalf("start scan: %v", err)
+		}
+		select {
+		case <-start:
+		case <-time.After(2 * time.Second):
+			t.Fatal("scanner did not start")
+		}
 
-	st := testsupport.OpenStore(t, dataDir)
-
-	svc := NewService(cfg, st)
-	testsupport.RegisterServiceCleanup(t, svc.Shutdown)
-	start := make(chan struct{})
-	release := make(chan struct{})
-	svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
-		return &blockingScanner{root: root, start: start, release: release}
+		run := waitForScanRun(t, svc, scanID, 5*time.Second)
+		if run.Status != store.ScanFailed || !strings.Contains(run.Error, context.DeadlineExceeded.Error()) {
+			t.Fatalf("expected a timed-out scan, got %s (%s)", run.Status, run.Error)
+		}
 	})
-
-	scanID, err := svc.StartScan(context.Background())
-	if err != nil {
-		t.Fatalf("start scan: %v", err)
-	}
-
-	<-start
-
-	run := waitForScanRun(t, svc, scanID, 5*time.Second)
-	if run.Status != "failed" {
-		t.Fatalf("expected failed, got %s", run.Status)
-	}
-	if !strings.Contains(run.Error, "context deadline exceeded") {
-		t.Fatalf("expected deadline exceeded error, got %q", run.Error)
-	}
 }
 
 func TestServicePrunesToNewestCompletedScan(t *testing.T) {
