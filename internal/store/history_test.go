@@ -13,6 +13,7 @@ func TestCompareSnapshotsInSubtree(t *testing.T) {
 	folder := filepath.Join(root, "docs")
 	other := filepath.Join(root, "docs-old")
 	addedDir := filepath.Join(folder, "new")
+	stableDir := filepath.Join(folder, "stable")
 	node := func(path, kind string, size, mtime int64) Node {
 		parent := filepath.Dir(path)
 		if path == root {
@@ -23,18 +24,18 @@ func TestCompareSnapshotsInSubtree(t *testing.T) {
 	changed := filepath.Join(folder, "changed")
 	gone := filepath.Join(folder, "gone")
 	same := filepath.Join(folder, "same")
-	touched := filepath.Join(folder, "touched")
+	touched := filepath.Join(stableDir, "touched")
 	kindChange := filepath.Join(folder, "type")
 	newFile := filepath.Join(addedDir, "added")
 	before := insertCompletedScan(t, st, root, []Node{
 		node(root, "dir", 24, 1), node(folder, "dir", 20, 1), node(other, "file", 4, 1),
 		node(changed, "file", 4, 1), node(gone, "file", 8, 1), node(same, "file", 6, 1),
-		node(touched, "file", 2, 1), node(kindChange, "file", 0, 1),
+		node(stableDir, "dir", 2, 1), node(touched, "file", 2, 1), node(kindChange, "file", 0, 1),
 	})
 	after := insertCompletedScan(t, st, root, []Node{
 		node(root, "dir", 40, 1), node(other, "file", 16, 1), node(folder, "dir", 24, 1),
 		node(addedDir, "dir", 8, 2), node(newFile, "file", 8, 2),
-		node(touched, "file", 2, 2), node(same, "file", 6, 1), node(changed, "file", 8, 1), node(kindChange, "dir", 0, 1),
+		node(stableDir, "dir", 2, 1), node(touched, "file", 2, 2), node(same, "file", 6, 1), node(changed, "file", 8, 1), node(kindChange, "dir", 0, 1),
 	})
 
 	want := []SnapshotChange{
@@ -56,6 +57,7 @@ func TestCompareSnapshotsInSubtree(t *testing.T) {
 		{"subtree", before, after, folder, 100, 0, want},
 		{"page", before, after, folder, 3, 2, want[2:5]},
 		{"added subtree", before, after, addedDir, 100, 0, want[1:3]},
+		{"unchanged directory metadata", before, after, stableDir, 100, 0, want[5:6]},
 		{"removed file", before, after, gone, 100, 0, want[:1]},
 		{"no subtree", before, after, filepath.Join(root, "missing"), 100, 0, []SnapshotChange{}},
 		{"same snapshot", after, after, folder, 100, 0, []SnapshotChange{}},

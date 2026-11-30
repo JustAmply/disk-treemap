@@ -107,25 +107,29 @@ func (s *Store) CompareSnapshots(ctx context.Context, baseID, scanID int64, path
 		return nil, err
 	}
 
-	// Each snapshot has its own node IDs. Group their subtree entries by path.
-	// Pin the parent index so a recursive step never scans the entire snapshot.
+	// Pair children by name under already matched parents. Carry directories and
+	// changed entries through the walk so unchanged files need no path or sort work.
 	const query = `
-		WITH RECURSIVE tree(scan_id, node_id, kind, size_bytes, mtime_unix, path) AS (
-			SELECT scan_id, node_id, kind, size_bytes, mtime_unix, ?5
-			FROM nodes WHERE (scan_id, node_id) IN (VALUES (?1, ?3), (?2, ?4))
+		WITH RECURSIVE pairs(path, before_id, after_id, before_kind, after_kind, before_bytes, after_bytes, before_mtime, after_mtime) AS (
+			SELECT ?5, b.node_id, a.node_id, b.kind, a.kind, b.size_bytes, a.size_bytes, b.mtime_unix, a.mtime_unix
+			FROM (SELECT 1)
+			LEFT JOIN nodes b ON b.scan_id=?1 AND b.node_id=?3
+			LEFT JOIN nodes a ON a.scan_id=?2 AND a.node_id=?4
 			UNION ALL
-			SELECT n.scan_id, n.node_id, n.kind, n.size_bytes, n.mtime_unix, rtrim(t.path, ?6) || ?6 || n.name
-			FROM tree t JOIN nodes n INDEXED BY idx_nodes_v2_scan_parent_name
-				ON n.scan_id=t.scan_id AND n.parent_id=t.node_id
-		), pairs AS (
-			SELECT path,
-				max(CASE WHEN scan_id=?1 THEN kind END) AS before_kind,
-				max(CASE WHEN scan_id=?2 THEN kind END) AS after_kind,
-				max(CASE WHEN scan_id=?1 THEN size_bytes END) AS before_bytes,
-				max(CASE WHEN scan_id=?2 THEN size_bytes END) AS after_bytes,
-				max(CASE WHEN scan_id=?1 THEN mtime_unix END) AS before_mtime,
-				max(CASE WHEN scan_id=?2 THEN mtime_unix END) AS after_mtime
-			FROM tree GROUP BY path
+			SELECT rtrim(p.path, ?6) || ?6 || b.name, b.node_id, a.node_id, b.kind, a.kind,
+				b.size_bytes, a.size_bytes, b.mtime_unix, a.mtime_unix
+			FROM pairs p
+			CROSS JOIN nodes b INDEXED BY idx_nodes_v2_scan_parent_name ON b.scan_id=?1 AND b.parent_id=p.before_id
+			LEFT JOIN nodes a INDEXED BY idx_nodes_v2_scan_parent_name ON a.scan_id=?2 AND a.parent_id=p.after_id AND a.name=b.name
+			WHERE (p.before_kind=2 OR p.after_kind=2)
+				AND (b.kind=2 OR a.kind=2 OR b.kind IS NOT a.kind OR b.size_bytes IS NOT a.size_bytes OR b.mtime_unix IS NOT a.mtime_unix)
+			UNION ALL
+			SELECT rtrim(p.path, ?6) || ?6 || a.name, NULL, a.node_id, NULL, a.kind, NULL, a.size_bytes, NULL, a.mtime_unix
+			FROM pairs p
+			CROSS JOIN nodes a INDEXED BY idx_nodes_v2_scan_parent_name ON a.scan_id=?2 AND a.parent_id=p.after_id
+			WHERE (p.before_kind=2 OR p.after_kind=2) AND NOT EXISTS (
+				SELECT 1 FROM nodes b WHERE b.scan_id=?1 AND b.parent_id=p.before_id AND b.name=a.name
+			)
 		)
 		SELECT path, coalesce(after_kind, before_kind),
 			CASE WHEN before_kind IS NULL THEN 'added' WHEN after_kind IS NULL THEN 'removed' ELSE 'modified' END,
