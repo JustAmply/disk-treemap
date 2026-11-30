@@ -148,6 +148,25 @@ func TestScannerAllowsConcurrentCallbacks(t *testing.T) {
 	}
 }
 
+func TestScannerStopsAfterCancellationFromChildCallback(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	first := filepath.Join(root, "first.bin")
+	writeSizedFile(t, first, 1)
+	writeSizedFile(t, filepath.Join(root, "second.bin"), 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var visited []string
+	_, err := New(root, 1).Scan(ctx, func(node NodeRecord) error {
+		visited = append(visited, node.Path)
+		cancel()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) || len(visited) != 1 || visited[0] != first {
+		t.Fatalf("expected cancellation after %q, got paths %v, error %v", first, visited, err)
+	}
+}
+
 func TestConcurrencyLimiterWakesWaiters(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		limiter := newConcurrencyLimiter(0, 3)
