@@ -42,13 +42,16 @@ func (s *Scanner) SetExclusions(patterns []string) error {
 	return nil
 }
 
-func (s *Scanner) isExcluded(filename string) bool {
-	relative, _ := filepath.Rel(s.root, filename)
-	relative = filepath.ToSlash(relative)
+func (s *Scanner) isExcluded(filename, name string) bool {
+	var relative string
 	for _, pattern := range s.exclusions {
-		candidate := relative
-		if !strings.Contains(pattern, "/") {
-			candidate = path.Base(relative)
+		candidate := name
+		if strings.Contains(pattern, "/") {
+			if relative == "" {
+				relative, _ = filepath.Rel(s.root, filename)
+				relative = filepath.ToSlash(relative)
+			}
+			candidate = relative
 		}
 		if matched, _ := path.Match(pattern, candidate); matched {
 			return true

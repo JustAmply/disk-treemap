@@ -16,9 +16,11 @@ func TestExclusionsSkipSubtreesButRemainVisible(t *testing.T) {
 	}
 	writeSizedFile(t, filepath.Join(root, "nested", "cache", "large.bin"), 500)
 	writeSizedFile(t, filepath.Join(root, "nested", "keep.bin"), 10)
+	writeSizedFile(t, filepath.Join(root, "nested", "same.ignore"), 20)
+	writeSizedFile(t, filepath.Join(root, "same.ignore"), 5)
 	writeSizedFile(t, filepath.Join(root, "temp.tmp"), 30)
 	scanner := New(root, 4)
-	if err := scanner.SetExclusions([]string{"cache", "*.tmp"}); err != nil {
+	if err := scanner.SetExclusions([]string{"cache", "*.tmp", "nested/*.ignore"}); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
@@ -27,7 +29,7 @@ func TestExclusionsSkipSubtreesButRemainVisible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.TotalBytes != 10 || result.ExcludedCount != 2 {
+	if result.TotalBytes != 15 || result.ExcludedCount != 3 {
 		t.Fatalf("unexpected totals: %+v", result)
 	}
 	if !nodes[filepath.Join(root, "nested", "cache")].Excluded {
@@ -35,6 +37,9 @@ func TestExclusionsSkipSubtreesButRemainVisible(t *testing.T) {
 	}
 	if _, ok := nodes[filepath.Join(root, "nested", "cache", "large.bin")]; ok {
 		t.Fatal("traversed excluded folder")
+	}
+	if !nodes[filepath.Join(root, "nested", "same.ignore")].Excluded || nodes[filepath.Join(root, "same.ignore")].SizeBytes != 5 {
+		t.Fatal("root-relative pattern must only exclude the nested file")
 	}
 }
 func TestInvalidExclusions(t *testing.T) {

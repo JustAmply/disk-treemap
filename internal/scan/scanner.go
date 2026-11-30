@@ -346,15 +346,15 @@ func (s *Scanner) scanNode(
 		warningCount += warnings
 	}
 
-	for _, entry := range entries {
-		childPath := filepath.Join(path, entry.Name())
-		childEntry := entry
-		if s.isExcluded(childPath) {
+	for _, childEntry := range entries {
+		name := childEntry.Name()
+		childPath := filepath.Join(path, name)
+		if s.isExcluded(childPath, name) {
 			kind := "file"
 			if childEntry.IsDir() {
 				kind = "dir"
 			}
-			if err := emit(NodeRecord{Path: childPath, ParentPath: path, Name: childEntry.Name(), Kind: kind, Excluded: true}); err != nil {
+			if err := emit(NodeRecord{Path: childPath, ParentPath: path, Name: name, Kind: kind, Excluded: true}); err != nil {
 				apply(0, 0, 0, err)
 			} else {
 				apply(0, 1, 0, nil)
