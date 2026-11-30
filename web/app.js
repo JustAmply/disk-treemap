@@ -7,7 +7,7 @@ window.DiskTreemapApp = (() => {
   ];
 
   function clearChildren(element) {
-    element.innerHTML = "";
+    element.replaceChildren();
   }
 
   function parsePositiveInt(value) {
@@ -279,17 +279,34 @@ window.DiskTreemapApp = (() => {
     return apiRequest(url, { ...options, method: "POST" });
   }
 
+  function bindActivePath(elementsByPath, setActive, initialPath) {
+    let activeElement;
+    const update = (path) => {
+      const nextElement = elementsByPath.get(path);
+      if (nextElement === activeElement) {
+        return;
+      }
+      if (activeElement) {
+        setActive(activeElement, false);
+      }
+      if (nextElement) {
+        setActive(nextElement, true);
+      }
+      activeElement = nextElement;
+    };
+    update(initialPath);
+    return update;
+  }
+
   function renderItemList(container, items, options) {
     const { activePath, onFocus, onNavigate } = options;
-    clearChildren(container);
+    const rows = document.createDocumentFragment();
+    const rowsByPath = new Map();
 
     items.forEach((item) => {
       const row = document.createElement("div");
       row.className = "item-row";
       row.dataset.type = item.type;
-      if (item.path === activePath) {
-        row.dataset.active = "true";
-      }
 
       const main = document.createElement("div");
       main.className = "item-main";
@@ -342,8 +359,18 @@ window.DiskTreemapApp = (() => {
         row.appendChild(spacer);
       }
 
-      container.appendChild(row);
+      rowsByPath.set(item.path, row);
+      rows.appendChild(row);
     });
+    container.replaceChildren(rows);
+
+    return bindActivePath(rowsByPath, (row, active) => {
+      if (active) {
+        row.dataset.active = "true";
+      } else {
+        delete row.dataset.active;
+      }
+    }, activePath);
   }
 
   function renderTreemap(container, tooltipEl, treeData, options) {
@@ -377,7 +404,7 @@ window.DiskTreemapApp = (() => {
       .data(nodes)
       .enter()
       .append("g")
-      .attr("class", (d) => buildTreemapClassName(d, options.activePath))
+      .attr("class", buildTreemapClassName)
       .attr("transform", (d) => `translate(${d.x0},${d.y0})`);
 
     node
@@ -426,18 +453,23 @@ window.DiskTreemapApp = (() => {
         }
         return formatBytes(d.data.size_bytes || 0);
       });
+
+    const tilesByPath = new Map();
+    node.each(function (d) {
+      if (d.data.path) {
+        tilesByPath.set(d.data.path, this);
+      }
+    });
+    return bindActivePath(tilesByPath, (tile, active) => tile.classList.toggle("node--active", active), options.activePath);
   }
 
-  function buildTreemapClassName(node, activePath) {
+  function buildTreemapClassName(node) {
     const classes = ["node", `node--${node.data.type || "file"}`, `node--depth-${Math.min(node.depth, 3)}`];
     if (node.data.clickable) {
       classes.push("node--interactive");
     }
     if (node.data.synthetic) {
       classes.push("node--synthetic");
-    }
-    if (activePath && node.data.path === activePath) {
-      classes.push("node--active");
     }
     return classes.join(" ");
   }

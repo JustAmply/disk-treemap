@@ -102,6 +102,8 @@
     resizeObserver: null,
     viewAbortController: null,
     detailScrollTop: 0,
+    updateListSelection: null,
+    updateTreemapSelection: null,
     filters: { ...defaultFilters },
     urlState: App.readExploreUrlState(),
   };
@@ -261,8 +263,7 @@
   function renderAll() {
     renderTools();
     renderRootPath();
-    renderBanner();
-    renderSummary();
+    renderScanStatus();
     renderAlert();
     renderToolbarState();
     renderGoUpState();
@@ -270,6 +271,11 @@
     renderSelectedCard();
     renderDetailList();
     renderChartArea();
+  }
+
+  function renderScanStatus() {
+    renderBanner();
+    renderSummary();
     App.renderStatusChip(els.scanState, state.currentScan || state.latestCompletedScan || null);
   }
 
@@ -413,7 +419,10 @@
   }
 
   function renderDetailList() {
-    App.clearChildren(els.detailList);
+    if (state.pathLoading || !state.currentView?.items.length) {
+      App.clearChildren(els.detailList);
+      state.updateListSelection = null;
+    }
 
     if (state.pathLoading) {
       els.detailTitle.textContent = "Items in this folder";
@@ -449,7 +458,7 @@
     }
 
     els.detailEmpty.hidden = true;
-    App.renderItemList(els.detailList, state.currentView.items, {
+    state.updateListSelection = App.renderItemList(els.detailList, state.currentView.items, {
       activePath: state.activeItem?.path || "",
       onFocus: selectItem,
       onNavigate: navigateToPath,
@@ -478,7 +487,7 @@
       els.chartEmpty.hidden = true;
       els.chartMessage.hidden = true;
       els.chart.hidden = false;
-      App.renderTreemap(els.chart, els.tooltip, state.currentView.treemap, {
+      state.updateTreemapSelection = App.renderTreemap(els.chart, els.tooltip, state.currentView.treemap, {
         activePath: state.activeItem?.path || "",
         onFocus: selectItem,
         onNavigate: navigateToPath,
@@ -523,6 +532,7 @@
     els.emptyScanButton.hidden = !showAction;
     els.emptyScanButton.disabled = App.isScanActive(state.currentScan);
     App.clearChildren(els.chart);
+    state.updateTreemapSelection = null;
   }
 
   function showChartMessage(message) {
@@ -532,6 +542,7 @@
     els.chartMessage.textContent = message;
     els.chart.hidden = true;
     App.clearChildren(els.chart);
+    state.updateTreemapSelection = null;
   }
 
   async function runScan() {
@@ -654,7 +665,11 @@
           lastLoggedStatus = scan.status;
           lastLoggedNodes = scannedNodes;
         }
-        renderAll();
+        if (state.currentView && App.isScanActive(scan)) {
+          renderScanStatus();
+        } else {
+          renderAll();
+        }
 
         if (scan.status === "completed") {
           clearPolling();
@@ -866,8 +881,9 @@
     }
     state.activeItem = state.currentView?.items.find((entry) => entry.path === item.path) || item;
     renderSelectedCard();
-    renderDetailList();
-    scheduleTreemapRender();
+    state.updateListSelection?.(state.activeItem.path);
+    state.updateTreemapSelection?.(state.activeItem.path);
+    els.tooltip.hidden = true;
   }
 
   function navigateToPath(path, label) {
@@ -895,11 +911,7 @@
     clearTimeout(state.resizeHandle);
     state.resizeHandle = window.setTimeout(() => {
       if (state.currentView && !state.pathLoading) {
-        App.renderTreemap(els.chart, els.tooltip, state.currentView.treemap, {
-          activePath: state.activeItem?.path || "",
-          onFocus: selectItem,
-          onNavigate: navigateToPath,
-        });
+        renderChartArea();
       }
     }, 120);
   }

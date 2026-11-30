@@ -10,12 +10,13 @@ class Element {
   emit(name, event = {}) { for (const handler of this.events[name] || []) handler(event); }
   append(...children) { this.children.push(...children); }
   appendChild(child) { this.append(child); }
-  replaceChildren(...children) { this.children = children; }
+  replaceChildren(...children) { this.children = children.flatMap(child => child instanceof DocumentFragment ? child.children : [child]); }
   add(option) { this.append(option); if (!this.value) this.value = option.value; }
   setAttribute() {}
   remove() {}
   click() { this.emit('click'); }
 }
+class DocumentFragment extends Element {}
 
 const scan = (id) => ({ id, status: 'completed', total_bytes: 30, finished_at: '2026-11-16T00:00:00Z' });
 async function settle() { for (let i = 0; i < 8; i++) await new Promise(setImmediate); }
@@ -24,6 +25,7 @@ async function mount({ active = false, handler } = {}) {
   const elements = new Map();
   const requests = [];
   const timers = [];
+  const treemaps = [];
   const getElement = (id) => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
   const window = {
     location: { search: '', origin: 'http://localhost', pathname: '/' },
@@ -49,14 +51,19 @@ async function mount({ active = false, handler } = {}) {
     }
     return { ok: true, status: 200, json: async () => data };
   };
-  const context = vm.createContext({ window, document: { getElementById: getElement, createElement: () => new Element(), body: new Element() },
+  const context = vm.createContext({ window, document: { getElementById: getElement, createElement: () => new Element(), createDocumentFragment: () => new DocumentFragment(), body: new Element() },
     console: { log() {}, warn() {} }, URL, URLSearchParams, AbortController, fetch, setTimeout: window.setTimeout, clearTimeout() {},
     Option: function(text, value) { this.textContent = text; this.value = value; } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/app.js'), 'utf8'), context);
-  for (const renderer of ['renderBreadcrumb', 'renderItemList', 'renderTreemap']) window.DiskTreemapApp[renderer] = () => {};
+  window.DiskTreemapApp.renderBreadcrumb = () => {};
+  window.DiskTreemapApp.renderTreemap = (_container, _tooltip, tree, options) => {
+    const render = { tree, onFocus: options.onFocus, activePath: options.activePath };
+    treemaps.push(render);
+    return activePath => { render.activePath = activePath; };
+  };
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/explore.js'), 'utf8'), context);
   await settle();
-  return { el: getElement, requests, timers };
+  return { el: getElement, requests, timers, treemaps };
 }
 
 test('folder pagination sends offsets and filters reset the page', async () => {
@@ -120,4 +127,50 @@ test('selected file distinguishes sparse allocation, unavailable allocation and 
     assert.match(el('selectedMeta').textContent, /^File \u2022 /);
     if (metadata.excluded) assert.equal(el('selectedAction').hidden, true);
   }
+});
+
+const selectableFiles = ['alpha.txt', 'archive [β].zip'].map(name => ({
+  path: `/root/${name}`, parent_path: '/root', name, type: 'file', size_bytes: 15,
+}));
+const selectableView = {
+  path: '/root', summary: { total_bytes: 30, returned_item_count: 2, matching_item_count: 2 },
+  items: selectableFiles, treemap: { children: selectableFiles }, has_more: false,
+};
+
+test('inspector and treemap selection reuse the rendered rows and chart', async () => {
+  const { el, timers, treemaps } = await mount({ handler(url) {
+    if (url.pathname.endsWith('/explore')) return selectableView;
+  } });
+  const rows = el('detailList').children;
+  const chart = treemaps[0];
+  assert.equal(rows[0].dataset.active, 'true');
+
+  rows[1].children[0].children[0].click();
+  assert.equal(el('detailList').children, rows);
+  assert.equal(rows[0].dataset.active, undefined);
+  assert.equal(rows[1].dataset.active, 'true');
+  assert.equal(chart.activePath, selectableFiles[1].path);
+  assert.equal(el('selectedTitle').textContent, selectableFiles[1].name);
+  assert.equal(timers.length, 0);
+
+  chart.onFocus(selectableFiles[0]);
+  assert.equal(el('detailList').children, rows);
+  assert.equal(rows[0].dataset.active, 'true');
+  assert.equal(rows[1].dataset.active, undefined);
+  assert.equal(el('selectedTitle').textContent, selectableFiles[0].name);
+});
+
+test('polling scan progress preserves the displayed snapshot', async () => {
+  let scannedNodes = 0;
+  const { el, timers, treemaps } = await mount({ active: true, handler(url) {
+    if (url.pathname.endsWith('/explore')) return selectableView;
+    if (url.pathname.endsWith('/3')) return { id: 3, status: 'running', progress: { scanned_nodes: ++scannedNodes } };
+  } });
+  const rows = el('detailList').children;
+  const renders = treemaps.length;
+
+  await timers.shift()();
+  assert.match(el('scanBannerSummary').textContent, /Scanning 2 items/);
+  assert.equal(el('detailList').children, rows);
+  assert.equal(treemaps.length, renders);
 });
