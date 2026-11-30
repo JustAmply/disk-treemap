@@ -17,7 +17,7 @@ import (
 
 func TestListChildrenSortedBySizeThenName(t *testing.T) {
 	t.Parallel()
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 
 	scanID := insertCompletedScan(t, st, "/scanroot", []Node{
 		{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 25},
@@ -41,7 +41,7 @@ func TestListChildrenSortedBySizeThenName(t *testing.T) {
 
 func TestListChildrenWithFilters(t *testing.T) {
 	t.Parallel()
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	scanID := insertCompletedScan(t, st, "/scanroot", []Node{
 		{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 50},
 		{Path: "/scanroot/logs", ParentPath: "/scanroot", Name: "logs", Kind: "dir", SizeBytes: 40},
@@ -78,7 +78,7 @@ func TestListChildrenWithFilters(t *testing.T) {
 
 func TestAggregateChildrenWithOptions(t *testing.T) {
 	t.Parallel()
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	scanID := insertCompletedScan(t, st, "/scanroot", []Node{
 		{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 100},
 		{Path: "/scanroot/logs", ParentPath: "/scanroot", Name: "logs", Kind: "dir", SizeBytes: 50},
@@ -110,7 +110,7 @@ func TestAggregateChildrenWithOptions(t *testing.T) {
 
 func TestGetNodeResolvesDeepCompactPath(t *testing.T) {
 	t.Parallel()
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	root := "/scanroot"
 	dirPath := filepath.Join(root, "a", "b")
 	filePath := filepath.Join(dirPath, "payload.bin")
@@ -133,7 +133,7 @@ func TestGetNodeResolvesDeepCompactPath(t *testing.T) {
 
 func TestListLargestInPathFindsDeepDescendants(t *testing.T) {
 	t.Parallel()
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	root := "/scanroot"
 	dirPath := filepath.Join(root, "media", "nested")
 	largeFile := filepath.Join(dirPath, "large.bin")
@@ -161,7 +161,7 @@ func TestListLargestInPathFindsDeepDescendants(t *testing.T) {
 
 func TestListLargestInPathReturnsEmptyForMissingBasePath(t *testing.T) {
 	t.Parallel()
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	root := "/scanroot"
 
 	scanID := insertCompletedScan(t, st, root, []Node{
@@ -627,11 +627,23 @@ func insertCompletedScan(t testing.TB, st *Store, root string, nodes []Node) int
 
 func newTestStore(t testing.TB) *Store {
 	t.Helper()
+	return openTestStore(t, filepath.Join(t.TempDir(), "scan.db"))
+}
 
-	dataDir := t.TempDir()
-	st, err := Open(filepath.Join(dataDir, "scan.db"))
+func newQueryTestStore(t *testing.T) *Store {
+	t.Helper()
+	return openTestStore(t, ":memory:")
+}
+
+func openTestStore(t testing.TB, dbPath string) *Store {
+	t.Helper()
+	st, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
+	}
+	if dbPath == ":memory:" {
+		// A private in-memory database belongs to one SQLite connection.
+		st.db.SetMaxOpenConns(1)
 	}
 	t.Cleanup(func() {
 		_ = st.Close()

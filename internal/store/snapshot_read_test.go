@@ -8,7 +8,7 @@ import (
 )
 
 func TestRootSearchKeepsFilteredOrderAndPaths(t *testing.T) {
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	root := t.TempDir()
 	a := filepath.Join(root, "first")
 	b := filepath.Join(root, "second")
@@ -55,7 +55,7 @@ func TestRootSearchKeepsFilteredOrderAndPaths(t *testing.T) {
 }
 
 func TestRootSearchKeepsSuffixMatchingWithExtensionCandidates(t *testing.T) {
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	root := t.TempDir()
 	nodes := []Node{{Path: root, Name: filepath.Base(root), Kind: "dir"}}
 	for _, name := range []string{"package.tar.GZ", "other.gz", "upper.Ä", "lower.ä"} {

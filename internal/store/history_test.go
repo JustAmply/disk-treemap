@@ -8,7 +8,7 @@ import (
 )
 
 func TestCompareSnapshotsInSubtree(t *testing.T) {
-	st := newTestStore(t)
+	st := newQueryTestStore(t)
 	root := t.TempDir()
 	folder := filepath.Join(root, "docs")
 	other := filepath.Join(root, "docs-old")
