@@ -51,11 +51,20 @@ func (s *Store) VisitNodes(ctx context.Context, scanID int64, path string, recur
 		return err
 	}
 	q := strings.Builder{}
-	q.WriteString(`WITH RECURSIVE descendants(node_id,parent_id,name,kind,size_bytes,mtime_unix,allocated_bytes,incomplete,excluded,hardlink,rel_path) AS (
- SELECT node_id,parent_id,name,kind,size_bytes,mtime_unix,allocated_bytes,incomplete,excluded,hardlink,?||name FROM nodes WHERE scan_id=? AND parent_id=?`)
+	q.WriteString(`
+		WITH RECURSIVE descendants(node_id,parent_id,name,kind,size_bytes,mtime_unix,allocated_bytes,incomplete,excluded,hardlink,rel_path) AS (
+			SELECT node_id,parent_id,name,kind,size_bytes,mtime_unix,allocated_bytes,incomplete,excluded,hardlink,?||name FROM nodes`)
+	if recursive {
+		q.WriteString(" INDEXED BY idx_nodes_v2_scan_parent_name")
+	}
+	q.WriteString(" WHERE scan_id=? AND parent_id=?")
 	args := []any{prefix, scanID, id}
 	if recursive {
-		q.WriteString(` UNION ALL SELECT n.node_id,n.parent_id,n.name,n.kind,n.size_bytes,n.mtime_unix,n.allocated_bytes,n.incomplete,n.excluded,n.hardlink,d.rel_path||?||n.name FROM nodes n JOIN descendants d ON n.parent_id=d.node_id WHERE n.scan_id=?`)
+		q.WriteString(`
+			UNION ALL
+			SELECT n.node_id,n.parent_id,n.name,n.kind,n.size_bytes,n.mtime_unix,n.allocated_bytes,n.incomplete,n.excluded,n.hardlink,d.rel_path||?||n.name
+			FROM descendants d
+			CROSS JOIN nodes n INDEXED BY idx_nodes_v2_scan_parent_name ON n.scan_id=? AND n.parent_id=d.node_id`)
 		args = append(args, string(filepath.Separator), scanID)
 	}
 	q.WriteString(`) SELECT node_id,parent_id,name,kind,size_bytes,mtime_unix,allocated_bytes,incomplete,excluded,hardlink,rel_path FROM descendants WHERE 1=1`)

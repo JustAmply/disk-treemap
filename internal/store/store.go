@@ -806,15 +806,17 @@ func (s *Store) ListLargestInPathWithOptions(ctx context.Context, scanID int64, 
 
 	sortClause := normalizeSort(opts.Sort)
 	query := strings.Builder{}
+	// Drive the recursion from each discovered parent. Without statistics SQLite
+	// can choose to scan all nodes in the snapshot on each recursive step.
 	query.WriteString(`
 		WITH RECURSIVE descendants(node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink, rel_path) AS (
 			SELECT node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink, ? || name
-			FROM nodes
+			FROM nodes INDEXED BY idx_nodes_v2_scan_parent_name
 			WHERE scan_id=? AND parent_id=?
 			UNION ALL
 			SELECT n.node_id, n.parent_id, n.name, n.kind, n.size_bytes, n.mtime_unix, n.allocated_bytes, n.incomplete, n.excluded, n.hardlink, d.rel_path || ? || n.name
-			FROM nodes n
-			JOIN descendants d ON n.scan_id=? AND n.parent_id=d.node_id
+			FROM descendants d
+			CROSS JOIN nodes n INDEXED BY idx_nodes_v2_scan_parent_name ON n.scan_id=? AND n.parent_id=d.node_id
 		)
 		SELECT node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink, rel_path
 		FROM descendants
