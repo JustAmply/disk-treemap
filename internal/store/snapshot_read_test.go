@@ -3,8 +3,55 @@ package store
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 )
+
+func TestRootSearchKeepsFilteredOrderAndPaths(t *testing.T) {
+	st := newTestStore(t)
+	root := t.TempDir()
+	a := filepath.Join(root, "first")
+	b := filepath.Join(root, "second")
+	first := filepath.Join(a, "same.BIN")
+	second := filepath.Join(b, "same.BIN")
+	other := filepath.Join(a, "other.bin")
+	scanID := insertCompletedScan(t, st, root, []Node{
+		{Path: root, Name: filepath.Base(root), Kind: "dir", SizeBytes: 120},
+		{Path: b, ParentPath: root, Name: "second", Kind: "dir", SizeBytes: 110},
+		{Path: second, ParentPath: b, Name: "same.BIN", Kind: "file", SizeBytes: 10, MtimeUnix: 1},
+		{Path: filepath.Join(b, "latest.bin"), ParentPath: b, Name: "latest.bin", Kind: "file", SizeBytes: 100, MtimeUnix: 2},
+		{Path: a, ParentPath: root, Name: "first", Kind: "dir", SizeBytes: 14},
+		{Path: first, ParentPath: a, Name: "same.BIN", Kind: "file", SizeBytes: 10, MtimeUnix: 1},
+		{Path: other, ParentPath: a, Name: "other.bin", Kind: "file", SizeBytes: 4, MtimeUnix: 1},
+	})
+	for _, tt := range []struct {
+		sort string
+		want []string
+	}{
+		{"size_desc", []string{first, other}},
+		{"size_asc", []string{second, first}},
+		{"name_asc", []string{second, first}},
+		{"name_desc", []string{first, other}},
+	} {
+		t.Run(tt.sort, func(t *testing.T) {
+			opts := NodeQueryOptions{Limit: 2, Offset: 1, Extension: ".bin", ModifiedBefore: 2, Sort: tt.sort}
+			items, err := st.ListLargestInPathWithOptions(t.Context(), scanID, root, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := make([]string, 0, len(items))
+			for _, item := range items {
+				if item.ParentPath != filepath.Dir(item.Path) {
+					t.Fatalf("wrong parent: %+v", item)
+				}
+				paths = append(paths, item.Path)
+			}
+			if !slices.Equal(paths, tt.want) {
+				t.Fatalf("got %q, want %q", paths, tt.want)
+			}
+		})
+	}
+}
 
 func BenchmarkSnapshotReads(b *testing.B) {
 	st := newTestStoreForBenchmark(b)

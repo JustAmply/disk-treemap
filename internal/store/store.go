@@ -799,11 +799,69 @@ func (s *Store) ListLargestInPathWithOptions(ctx context.Context, scanID int64, 
 		return nil, err
 	}
 
-	baseRelPrefix, err := descendantRelPrefix(rootPath, basePath)
-	if err != nil {
-		return nil, err
+	var query string
+	var args []any
+	if filepath.Clean(basePath) == rootPath {
+		query, args = largestAtRootQuery(scanID, baseID, opts)
+	} else {
+		baseRelPrefix, err := descendantRelPrefix(rootPath, basePath)
+		if err != nil {
+			return nil, err
+		}
+		query, args = largestInSubtreeQuery(scanID, baseID, baseRelPrefix, opts)
 	}
 
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list largest: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]Node, 0)
+	for rows.Next() {
+		row, relPath, err := scanCompactNodeRowWithRelPath(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan largest row: %w", err)
+		}
+		path := filepath.Join(rootPath, relPath)
+		items = append(items, compactRowToNode(path, compactParentPath(rootPath, path), row))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate largest rows: %w", err)
+	}
+	return items, nil
+}
+
+func largestAtRootQuery(scanID, rootID int64, opts NodeQueryOptions) (string, []any) {
+	// A snapshot is one tree. Use the scan-wide size index to find the page
+	// before reconstructing paths for its entries.
+	sortClause := normalizeSort(opts.Sort)
+	var query strings.Builder
+	query.WriteString(`
+		WITH RECURSIVE candidates AS (
+			SELECT node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink
+			FROM nodes WHERE scan_id=?1 AND node_id<>?2
+	`)
+	args := []any{scanID, rootID}
+	appendCompactNodeFilters(&query, &args, opts)
+	query.WriteString(" ORDER BY " + sortClause + " LIMIT ? OFFSET ?")
+	query.WriteString(`
+		), paths(node_id, ancestor_id, rel_path) AS (
+			SELECT node_id, parent_id, name FROM candidates
+			UNION ALL
+			SELECT p.node_id, n.parent_id, n.name || ? || p.rel_path
+			FROM paths p JOIN nodes n ON n.scan_id=?1 AND n.node_id=p.ancestor_id
+			WHERE p.ancestor_id<>?2
+		)
+		SELECT node_id, parent_id, name, kind, size_bytes, mtime_unix, allocated_bytes, incomplete, excluded, hardlink, rel_path
+		FROM candidates JOIN paths USING (node_id)
+		WHERE ancestor_id=?2
+		ORDER BY ` + sortClause)
+	args = append(args, opts.Limit, opts.Offset, string(filepath.Separator))
+	return query.String(), args
+}
+
+func largestInSubtreeQuery(scanID, baseID int64, baseRelPrefix string, opts NodeQueryOptions) (string, []any) {
 	sortClause := normalizeSort(opts.Sort)
 	query := strings.Builder{}
 	// Drive the recursion from each discovered parent. Without statistics SQLite
@@ -831,26 +889,7 @@ func (s *Store) ListLargestInPathWithOptions(ctx context.Context, scanID int64, 
 	query.WriteString(sortClause)
 	query.WriteString(" LIMIT ? OFFSET ?")
 	args = append(args, opts.Limit, opts.Offset)
-
-	rows, err := s.db.QueryContext(ctx, query.String(), args...)
-	if err != nil {
-		return nil, fmt.Errorf("list largest: %w", err)
-	}
-	defer rows.Close()
-
-	items := make([]Node, 0)
-	for rows.Next() {
-		row, relPath, err := scanCompactNodeRowWithRelPath(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan largest row: %w", err)
-		}
-		path := filepath.Join(rootPath, relPath)
-		items = append(items, compactRowToNode(path, compactParentPath(rootPath, path), row))
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate largest rows: %w", err)
-	}
-	return items, nil
+	return query.String(), args
 }
 
 func (s *Store) resolveNodeID(ctx context.Context, scanID int64, requestedPath string) (string, int64, error) {
