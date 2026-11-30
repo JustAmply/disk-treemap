@@ -77,11 +77,16 @@ func TestAggregateChildrenWithOptions(t *testing.T) {
 	t.Parallel()
 	st := newTestStore(t)
 	scanID := insertCompletedScan(t, st, "/scanroot", []Node{
-		{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 75},
+		{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 100},
 		{Path: "/scanroot/logs", ParentPath: "/scanroot", Name: "logs", Kind: "dir", SizeBytes: 50},
 		{Path: "/scanroot/a.bin", ParentPath: "/scanroot", Name: "a.bin", Kind: "file", SizeBytes: 20},
 		{Path: "/scanroot/b.log", ParentPath: "/scanroot", Name: "b.log", Kind: "file", SizeBytes: 5},
 	})
+
+	total, err := st.AggregateChildrenWithOptions(t.Context(), scanID, "/scanroot", NodeQueryOptions{Limit: 1, Offset: 2})
+	if err != nil || total != (ChildAggregate{Count: 3, TotalBytes: 75}) {
+		t.Fatalf("expected totals independent of page and folder size, got %+v, error %v", total, err)
+	}
 
 	agg, err := st.AggregateChildrenWithOptions(context.Background(), scanID, "/scanroot", NodeQueryOptions{
 		Query:   ".",

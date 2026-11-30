@@ -920,6 +920,28 @@ func TestFolderViewTreemapEnforcesServerNodeBudget(t *testing.T) {
 	}
 }
 
+func BenchmarkFolderViewWide(b *testing.B) {
+	const fileCount = 500_000
+	root, dataDir := b.TempDir(), b.TempDir()
+	st := testsupport.OpenStore(b, dataDir)
+	nodes := make([]store.Node, 1, fileCount+1)
+	nodes[0] = store.Node{Path: root, Name: filepath.Base(root), Kind: "dir", SizeBytes: fileCount}
+	for i := range fileCount {
+		name := fmt.Sprintf("file-%06d.bin", i)
+		nodes = append(nodes, store.Node{Path: filepath.Join(root, name), ParentPath: root, Name: name, Kind: "file", SizeBytes: 1})
+	}
+	scanID := testsupport.CompletedScan(b, st, root, nodes)
+	svc := NewService(testsupport.TestConfig(root, dataDir), st)
+	request := FolderViewRequest{Path: root, Limit: 50}
+	b.ReportAllocs()
+	for b.Loop() {
+		view, err := svc.GetFolderView(b.Context(), scanID, request)
+		if err != nil || len(view.Items) != request.Limit || view.Summary.MatchingItemCount != fileCount || view.Summary.VisibleBytes != fileCount {
+			b.Fatalf("got %d entries and summary %+v, error %v", len(view.Items), view.Summary, err)
+		}
+	}
+}
+
 func TestFolderViewNormalizesLimitsAndRejectsInvalidFilters(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

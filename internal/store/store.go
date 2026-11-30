@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -98,6 +99,11 @@ type ChildAggregate struct {
 	TotalBytes int64
 }
 
+type snapshotFolderTotal struct {
+	ChildAggregate
+	sumUnavailable bool
+}
+
 type SnapshotWriter struct {
 	tx              *sql.Tx
 	insert          *sql.Stmt
@@ -106,6 +112,7 @@ type SnapshotWriter struct {
 	pathIDs         map[string]int64
 	writtenPaths    map[string]struct{}
 	referencedPaths map[string]struct{}
+	folderTotals    map[int64]snapshotFolderTotal
 }
 
 type compactNodeRow struct {
@@ -196,6 +203,13 @@ func (s *Store) Init(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS idx_nodes_v2_scan_parent_size ON nodes(scan_id, parent_id, size_bytes DESC, name);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_v2_scan_parent_name ON nodes(scan_id, parent_id, name);`,
 		`CREATE INDEX IF NOT EXISTS idx_nodes_v2_scan_size ON nodes(scan_id, size_bytes DESC, name);`,
+		`CREATE TABLE IF NOT EXISTS folder_totals (
+			scan_id INTEGER NOT NULL REFERENCES scan_runs(id) ON DELETE CASCADE,
+			parent_id INTEGER NOT NULL,
+			item_count INTEGER NOT NULL,
+			total_bytes INTEGER NOT NULL,
+			PRIMARY KEY (scan_id, parent_id)
+		) WITHOUT ROWID;`,
 	}
 
 	for _, stmt := range nodeSchema {
@@ -406,6 +420,7 @@ func (s *Store) BeginSnapshot(ctx context.Context, scanID int64) (*SnapshotWrite
 		pathIDs:         map[string]int64{},
 		writtenPaths:    map[string]struct{}{},
 		referencedPaths: map[string]struct{}{},
+		folderTotals:    map[int64]snapshotFolderTotal{},
 	}, nil
 }
 
@@ -467,6 +482,21 @@ func (w *SnapshotWriter) writeCompactRows(ctx context.Context, nodes []compactNo
 		if err := w.writeCompactChunk(ctx, chunk); err != nil {
 			return err
 		}
+		for _, node := range chunk {
+			if !node.ParentID.Valid {
+				continue
+			}
+			parentID := node.ParentID.Int64
+			total := w.folderTotals[parentID]
+			total.Count++
+			// Use SQLite's original SUM for sizes outside the cacheable range.
+			if node.SizeBytes < 0 || node.SizeBytes > math.MaxInt64-total.TotalBytes {
+				total.sumUnavailable = true
+			} else {
+				total.TotalBytes += node.SizeBytes
+			}
+			w.folderTotals[parentID] = total
+		}
 	}
 
 	return nil
@@ -506,6 +536,32 @@ func nodeInsertSQL(rows int) string {
 		values + strings.Repeat(","+values, rows-1)
 }
 
+func (w *SnapshotWriter) writeFolderTotals() error {
+	const columns = 4
+	args := make([]any, 0, nodeRowsPerInsert*columns)
+	flush := func() error {
+		values := strings.TrimSuffix(strings.Repeat("(?,?,?,?),", len(args)/columns), ",")
+		_, err := w.tx.Exec(`INSERT INTO folder_totals(scan_id, parent_id, item_count, total_bytes) VALUES `+values, args...)
+		args = args[:0]
+		return err
+	}
+	for parentID, total := range w.folderTotals {
+		if total.sumUnavailable {
+			continue
+		}
+		args = append(args, w.scanID, parentID, total.Count, total.TotalBytes)
+		if len(args) == cap(args) {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+	}
+	if len(args) > 0 {
+		return flush()
+	}
+	return nil
+}
+
 func (w *SnapshotWriter) Publish() error {
 	if w == nil {
 		return nil
@@ -524,6 +580,10 @@ func (w *SnapshotWriter) Publish() error {
 	`); err != nil {
 		_ = w.tx.Rollback()
 		return fmt.Errorf("materialize staged nodes: %w", err)
+	}
+	if err := w.writeFolderTotals(); err != nil {
+		_ = w.tx.Rollback()
+		return fmt.Errorf("write snapshot folder totals: %w", err)
 	}
 	if _, err := w.tx.Exec(`DROP TABLE IF EXISTS temp.` + nodeWriterStageTable); err != nil {
 		_ = w.tx.Rollback()
@@ -726,18 +786,24 @@ func (s *Store) AggregateChildrenWithOptions(ctx context.Context, scanID int64, 
 		return ChildAggregate{}, err
 	}
 
-	query := strings.Builder{}
-	query.WriteString(`
+	const liveAggregate = `
 		SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
 		FROM nodes
-		WHERE scan_id=? AND parent_id=?
-	`)
+		WHERE scan_id=?1 AND parent_id=?2
+	`
 
+	var filters strings.Builder
 	args := []any{scanID, parentID}
-	appendCompactNodeFilters(&query, &args, opts)
+	appendCompactNodeFilters(&filters, &args, opts)
+	query := liveAggregate + filters.String()
+	if filters.Len() == 0 {
+		// LIMIT lets SQLite skip the live aggregate on a cached hit. Older
+		// snapshots and empty folders still use the indexed parent lookup.
+		query = `SELECT item_count, total_bytes FROM folder_totals WHERE scan_id=?1 AND parent_id=?2 UNION ALL ` + liveAggregate + ` LIMIT 1`
+	}
 
 	var agg ChildAggregate
-	if err := s.db.QueryRowContext(ctx, query.String(), args...).Scan(&agg.Count, &agg.TotalBytes); err != nil {
+	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&agg.Count, &agg.TotalBytes); err != nil {
 		return ChildAggregate{}, fmt.Errorf("aggregate children: %w", err)
 	}
 

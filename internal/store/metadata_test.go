@@ -72,7 +72,7 @@ func TestNodeMetadataAndDiagnosticsRoundTrip(t *testing.T) {
 func TestMetadataMigrationPreservesExistingCompactSnapshot(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()
-	if _, err := st.db.ExecContext(ctx, `DROP TABLE nodes; CREATE TABLE nodes (scan_id INTEGER NOT NULL,node_id INTEGER NOT NULL,parent_id INTEGER,name TEXT NOT NULL,kind INTEGER NOT NULL,size_bytes INTEGER NOT NULL,mtime_unix INTEGER NOT NULL,PRIMARY KEY(scan_id,node_id)) WITHOUT ROWID; INSERT INTO scan_runs(id,status,root_path) VALUES(1,'completed','/scanroot'); INSERT INTO nodes VALUES(1,1,NULL,'scanroot',2,123,0);`); err != nil {
+	if _, err := st.db.ExecContext(ctx, `DROP TABLE nodes; CREATE TABLE nodes (scan_id INTEGER NOT NULL,node_id INTEGER NOT NULL,parent_id INTEGER,name TEXT NOT NULL,kind INTEGER NOT NULL,size_bytes INTEGER NOT NULL,mtime_unix INTEGER NOT NULL,PRIMARY KEY(scan_id,node_id)) WITHOUT ROWID; INSERT INTO scan_runs(id,status,root_path) VALUES(1,'completed','/scanroot'); INSERT INTO nodes VALUES(1,1,NULL,'scanroot',2,123,0), (1,2,1,'file.bin',1,123,0);`); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.Init(ctx); err != nil {
@@ -84,5 +84,9 @@ func TestMetadataMigrationPreservesExistingCompactSnapshot(t *testing.T) {
 	}
 	if node.SizeBytes != 123 || node.AllocatedBytes != nil || node.Incomplete {
 		t.Fatalf("migration changed existing data: %+v", node)
+	}
+	total, err := st.AggregateChildrenWithOptions(ctx, 1, "/scanroot", NodeQueryOptions{})
+	if err != nil || total != (ChildAggregate{Count: 1, TotalBytes: 123}) {
+		t.Fatalf("could not read totals from the existing snapshot: got %+v, error %v", total, err)
 	}
 }

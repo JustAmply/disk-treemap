@@ -28,7 +28,7 @@ func TestConfig(root, dataDir string) config.Config {
 
 // OpenStore opens and initializes a scan database inside dataDir and closes
 // it when the test finishes.
-func OpenStore(t *testing.T, dataDir string) *store.Store {
+func OpenStore(t testing.TB, dataDir string) *store.Store {
 	t.Helper()
 	st, err := store.Open(filepath.Join(dataDir, "scan.db"))
 	if err != nil {
@@ -56,7 +56,7 @@ func RegisterServiceCleanup(t *testing.T, shutdown func(context.Context) error) 
 
 // CompletedScan queues, runs, publishes, and finishes a completed scan
 // containing nodes, returning its scan id.
-func CompletedScan(t *testing.T, st *store.Store, root string, nodes []store.Node) int64 {
+func CompletedScan(t testing.TB, st *store.Store, root string, nodes []store.Node) int64 {
 	t.Helper()
 	scanID, err := st.QueueRun(context.Background(), root)
 	if err != nil {
