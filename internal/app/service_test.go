@@ -164,23 +164,24 @@ func (f *failingScanner) Scan(ctx context.Context, cb scan.NodeCallback) (scan.R
 }
 
 type midStreamWriterFailureScanner struct {
-	root       string
-	totalNodes int
-	invalidAt  int
+	root                string
+	totalNodes          int
+	waitForCancellation bool
 }
 
 func (m *midStreamWriterFailureScanner) Scan(ctx context.Context, cb scan.NodeCallback) (scan.Result, error) {
 	for i := 0; i < m.totalNodes; i++ {
 		kind := "file"
-		if i == m.invalidAt {
+		if i == 0 {
 			// The snapshot writer rejects unknown kinds, failing the write
 			// while the scanner is still producing nodes.
 			kind = "symlink"
 		}
+		name := fmt.Sprintf("node-%06d.bin", i)
 		node := scan.NodeRecord{
-			Path:       filepath.Join(m.root, fmt.Sprintf("node-%06d.bin", i)),
+			Path:       filepath.Join(m.root, name),
 			ParentPath: m.root,
-			Name:       fmt.Sprintf("node-%06d.bin", i),
+			Name:       name,
 			Kind:       kind,
 			SizeBytes:  1,
 			MtimeUnix:  1,
@@ -188,6 +189,10 @@ func (m *midStreamWriterFailureScanner) Scan(ctx context.Context, cb scan.NodeCa
 		if err := cb(node); err != nil {
 			return scan.Result{}, err
 		}
+	}
+	if m.waitForCancellation {
+		<-ctx.Done()
+		return scan.Result{}, ctx.Err()
 	}
 	return scan.Result{TotalNodes: int64(m.totalNodes), TotalBytes: int64(m.totalNodes)}, nil
 }
@@ -527,27 +532,38 @@ func TestServiceFailsWhenWriterReturnsError(t *testing.T) {
 
 func TestServiceFailsWhenWriterFailsMidStream(t *testing.T) {
 	t.Parallel()
-	// Keep timer flushes from racing the full-batch write under load.
-	synctest.Test(t, func(t *testing.T) {
-		root, dataDir := t.TempDir(), t.TempDir()
-		svc := NewService(testsupport.TestConfig(root, dataDir), testsupport.OpenStore(t, dataDir))
-		testsupport.RegisterServiceCleanup(t, svc.Shutdown)
-		svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
-			// With the fixed profile, the writes before the bad node and
-			// the 16,384 queue slots cannot hold the full scan.
-			return &midStreamWriterFailureScanner{root: root, totalNodes: 30000, invalidAt: 3000}
+	for _, tt := range []struct {
+		name                string
+		totalNodes          int
+		waitForCancellation bool
+	}{
+		// The fixed profile can buffer 16,384 queued nodes and a batch of 2,048.
+		{name: "full batch", totalNodes: 20_000},
+		{name: "timer flush", totalNodes: 1, waitForCancellation: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			// The clock advances only after the producer and writer are blocked.
+			synctest.Test(t, func(t *testing.T) {
+				root, dataDir := t.TempDir(), t.TempDir()
+				svc := NewService(testsupport.TestConfig(root, dataDir), testsupport.OpenStore(t, dataDir))
+				testsupport.RegisterServiceCleanup(t, svc.Shutdown)
+				svc.SetScannerFactoryForTests(func(root string, _ int) scan.Engine {
+					return &midStreamWriterFailureScanner{root: root, totalNodes: tt.totalNodes, waitForCancellation: tt.waitForCancellation}
+				})
+
+				scanID, err := svc.StartScan(t.Context())
+				if err != nil {
+					t.Fatalf("start scan: %v", err)
+				}
+
+				run := waitForScanRun(t, svc, scanID, 20*time.Second)
+				if run.Status != store.ScanFailed || !strings.Contains(run.Error, "write nodes") || !strings.Contains(run.Error, "symlink") {
+					t.Fatalf("expected failed run with writer's unsupported-kind error, got %s (%s)", run.Status, run.Error)
+				}
+			})
 		})
-
-		scanID, err := svc.StartScan(t.Context())
-		if err != nil {
-			t.Fatalf("start scan: %v", err)
-		}
-
-		run := waitForScanRun(t, svc, scanID, 20*time.Second)
-		if run.Status != store.ScanFailed || !strings.Contains(run.Error, "write nodes") || !strings.Contains(run.Error, "symlink") {
-			t.Fatalf("expected failed run with writer's unsupported-kind error, got %s (%s)", run.Status, run.Error)
-		}
-	})
+	}
 }
 
 func TestScanTimeoutFailsRun(t *testing.T) {
