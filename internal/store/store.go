@@ -648,20 +648,26 @@ func (w *SnapshotWriter) Discard() error {
 	return w.tx.Rollback()
 }
 
-func (s *Store) GetScanRun(ctx context.Context, scanID int64) (ScanRun, error) {
+const scanRunSelect = `SELECT id, started_at, finished_at, status, error, root_path, total_bytes, total_nodes, warning_count FROM scan_runs`
+
+func readScanRun(row interface{ Scan(...any) error }) (ScanRun, error) {
 	var run ScanRun
 	var startedAt, finishedAt sql.NullString
-	err := s.db.QueryRowContext(ctx, `
-		SELECT id, started_at, finished_at, status, error, root_path, total_bytes, total_nodes, warning_count
-		FROM scan_runs WHERE id=?
-	`, scanID).Scan(&run.ID, &startedAt, &finishedAt, &run.Status, &run.Error, &run.RootPath, &run.TotalBytes, &run.TotalNodes, &run.WarningCount)
+	if err := row.Scan(&run.ID, &startedAt, &finishedAt, &run.Status, &run.Error, &run.RootPath, &run.TotalBytes, &run.TotalNodes, &run.WarningCount); err != nil {
+		return ScanRun{}, err
+	}
+	attachScanTimestamps(&run, startedAt, finishedAt)
+	return run, nil
+}
+
+func (s *Store) GetScanRun(ctx context.Context, scanID int64) (ScanRun, error) {
+	run, err := readScanRun(s.db.QueryRowContext(ctx, scanRunSelect+` WHERE id=?`, scanID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ScanRun{}, ErrNotFound
 		}
 		return ScanRun{}, fmt.Errorf("get scan run: %w", err)
 	}
-	attachScanTimestamps(&run, startedAt, finishedAt)
 	return run, nil
 }
 
@@ -674,10 +680,7 @@ func (s *Store) GetLatestCompletedScanRun(ctx context.Context) (*ScanRun, error)
 }
 
 func (s *Store) getLatestScanRun(ctx context.Context, status ScanStatus) (*ScanRun, error) {
-	query := `
-		SELECT id, started_at, finished_at, status, error, root_path, total_bytes, total_nodes, warning_count
-		FROM scan_runs
-	`
+	query := scanRunSelect
 	args := make([]any, 0, 1)
 	if status != "" {
 		query += ` WHERE status=?`
@@ -685,26 +688,13 @@ func (s *Store) getLatestScanRun(ctx context.Context, status ScanStatus) (*ScanR
 	}
 	query += ` ORDER BY id DESC LIMIT 1`
 
-	var run ScanRun
-	var startedAt, finishedAt sql.NullString
-	err := s.db.QueryRowContext(ctx, query, args...).Scan(
-		&run.ID,
-		&startedAt,
-		&finishedAt,
-		&run.Status,
-		&run.Error,
-		&run.RootPath,
-		&run.TotalBytes,
-		&run.TotalNodes,
-		&run.WarningCount,
-	)
+	run, err := readScanRun(s.db.QueryRowContext(ctx, query, args...))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("get latest scan run: %w", err)
 	}
-	attachScanTimestamps(&run, startedAt, finishedAt)
 	return &run, nil
 }
 

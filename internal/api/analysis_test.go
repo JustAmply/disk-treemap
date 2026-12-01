@@ -148,9 +148,15 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 	var history struct {
 		Scans []store.ScanRun `json:"scans"`
 	}
-	json.Unmarshal(rec.Body.Bytes(), &history)
-	if len(history.Scans) != 2 || history.Scans[0].ID != after {
+	if err := json.Unmarshal(rec.Body.Bytes(), &history); err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Scans) != 2 || history.Scans[0].ID != after || history.Scans[1].ID != before {
 		t.Fatalf("history: %+v", history)
+	}
+	latest := history.Scans[0]
+	if latest.Status != store.ScanCompleted || latest.RootPath != root || latest.TotalNodes != 5 || latest.StartedAt == nil || latest.FinishedAt == nil {
+		t.Fatalf("incomplete snapshot metadata: %+v", latest)
 	}
 	st.SetSnapshotRetention(2)
 	third := testsupport.CompletedScan(t, st, root, []store.Node{node("", "dir", 0, 1)})

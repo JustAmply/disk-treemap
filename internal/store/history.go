@@ -11,31 +11,21 @@ import (
 func (s *Store) SetSnapshotRetention(count int) { s.snapshotRetention = max(1, count) }
 
 func (s *Store) ListSnapshots(ctx context.Context) ([]ScanRun, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM scan_runs WHERE status='completed' ORDER BY id DESC`)
+	rows, err := s.db.QueryContext(ctx, scanRunSelect+` WHERE status='completed' ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
 	}
-	var ids []int64
+	defer rows.Close()
+	runs := make([]ScanRun, 0)
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	runs := make([]ScanRun, 0, len(ids))
-	for _, id := range ids {
-		run, err := s.GetScanRun(ctx, id)
+		run, err := readScanRun(rows)
 		if err != nil {
 			return nil, err
 		}
 		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return runs, nil
 }
