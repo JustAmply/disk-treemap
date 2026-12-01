@@ -5,7 +5,10 @@ package testsupport
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,18 +29,50 @@ func TestConfig(root, dataDir string) config.Config {
 	}
 }
 
-// OpenStore opens and initializes a scan database inside dataDir and closes
-// it when the test finishes.
+var emptyStoreImage = sync.OnceValues(func() ([]byte, error) {
+	file, err := os.CreateTemp("", "disk-treemap-empty-*.db")
+	if err != nil {
+		return nil, err
+	}
+	path := file.Name()
+	defer os.Remove(path)
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	st, err := store.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	initErr := st.Init(context.Background())
+	// Close the last connection so SQLite folds the WAL into the main file.
+	if err := errors.Join(initErr, st.Close()); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+})
+
+// OpenStore creates a private database from the initialized schema and closes
+// it when the test finishes. dataDir must not already contain a scan database.
 func OpenStore(t testing.TB, dataDir string) *store.Store {
 	t.Helper()
-	st, err := store.Open(filepath.Join(dataDir, "scan.db"))
+	data, err := emptyStoreImage()
+	if err != nil {
+		t.Fatalf("init store image: %v", err)
+	}
+	path := filepath.Join(dataDir, "scan.db")
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatalf("create store fixture: %v", err)
+	}
+	_, writeErr := file.Write(data)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		t.Fatalf("write store fixture: %v", err)
+	}
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if err := st.Init(context.Background()); err != nil {
-		t.Fatalf("init store: %v", err)
-	}
 	return st
 }
 
