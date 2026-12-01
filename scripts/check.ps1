@@ -46,7 +46,7 @@ try {
 
     Write-Host "All Go checks passed."
 
-    & node --test scripts/frontend.test.cjs
+    & node scripts/frontend.test.cjs
     if ($LASTEXITCODE -ne 0) { throw "Frontend regression tests failed." }
 }
 finally {
