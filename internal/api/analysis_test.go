@@ -56,6 +56,12 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 		t.Fatalf("diff without base: %d %s", rec.Code, rec.Body.String())
 	}
 	pathQuery := "path=" + url.QueryEscape(root)
+	for _, query := range []string{"offset=-1", "modified_before=-1", "extension=txt", "extension=.a/b"} {
+		rec := get(prefix + "/extensions?" + pathQuery + "&" + query)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid filter %s: %d %s", query, rec.Code, rec.Body.String())
+		}
+	}
 	for _, endpoint := range []string{"diff?base=" + strconv.FormatInt(before, 10) + "&", "extensions?", "export?format=csv&", "export?format=json&"} {
 		rec := get(prefix + "/" + endpoint + "path=" + url.QueryEscape(filepath.Dir(root)))
 		if rec.Code != 400 {
@@ -154,23 +160,6 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 	runs, err := st.ListSnapshots(context.Background())
 	if err != nil || len(runs) != 2 || runs[0].ID != third || runs[1].ID != after {
 		t.Fatalf("retention: %+v %v", runs, err)
-	}
-}
-
-func TestAnalysisRejectsInvalidFilters(t *testing.T) {
-	t.Parallel()
-	root, data := t.TempDir(), t.TempDir()
-	cfg := testsupport.TestConfig(root, data)
-	st := testsupport.OpenStore(t, data)
-	svc := app.NewService(cfg, st)
-	mux := http.NewServeMux()
-	NewHandler(svc, cfg, "../../web").Register(mux)
-	for _, query := range []string{"offset=-1", "modified_before=-1", "extension=txt", "extension=.a/b"} {
-		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/scans/1/extensions?path="+url.QueryEscape(root)+"&"+query, nil))
-		if rec.Code != 400 {
-			t.Fatalf("%s: %d %s", query, rec.Code, rec.Body.String())
-		}
 	}
 }
 

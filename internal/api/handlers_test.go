@@ -131,39 +131,7 @@ func TestStaticIndexReferencesBrandingAssets(t *testing.T) {
 	}
 }
 
-func TestFolderViewEndpointsRejectPathOutsideRoot(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-
-	cfg := testsupport.TestConfig(root, dataDir)
-	st := testsupport.OpenStore(t, dataDir)
-	scanID := testsupport.CompletedScan(t, st, root, []store.Node{
-		{Path: root, ParentPath: "", Name: filepath.Base(root), Kind: "dir", SizeBytes: 0, MtimeUnix: time.Now().Unix()},
-	})
-
-	svc := app.NewService(cfg, st)
-	h := NewHandler(svc, cfg, filepath.Join("..", "..", "web"))
-	mux := http.NewServeMux()
-	h.Register(mux)
-
-	outside := filepath.Clean(filepath.Join(root, ".."))
-	for _, endpointName := range []string{"children", "explore", "largest"} {
-		t.Run(endpointName, func(t *testing.T) {
-			endpoint := "/api/v1/scans/" + strconv.FormatInt(scanID, 10) + "/" + endpointName + "?path=" + url.QueryEscape(outside)
-			req := httptest.NewRequest(http.MethodGet, endpoint, nil)
-			rec := httptest.NewRecorder()
-
-			mux.ServeHTTP(rec, req)
-
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
-			}
-		})
-	}
-}
-
-func TestCompatibilityFolderEndpointsRemainAvailable(t *testing.T) {
+func TestFolderViewEndpoints(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	dataDir := t.TempDir()
@@ -184,6 +152,16 @@ func TestCompatibilityFolderEndpointsRemainAvailable(t *testing.T) {
 	mux := http.NewServeMux()
 	h.Register(mux)
 	baseURL := "/api/v1/scans/" + strconv.FormatInt(scanID, 10)
+	for _, endpoint := range []string{"children", "explore", "largest"} {
+		t.Run(endpoint+" rejects outside root", func(t *testing.T) {
+			path := baseURL + "/" + endpoint + "?path=" + url.QueryEscape(filepath.Dir(root))
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
 
 	childrenReq := httptest.NewRequest(http.MethodGet, baseURL+"/children?path="+url.QueryEscape(root)+"&type=file&limit=1", nil)
 	childrenRec := httptest.NewRecorder()
@@ -272,50 +250,6 @@ func TestConfigIncludesCurrentAndLatestCompletedScan(t *testing.T) {
 	}
 }
 
-func TestExploreEndpointReturnsSummaryAndItems(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	dataDir := t.TempDir()
-
-	cfg := testsupport.TestConfig(root, dataDir)
-	st := testsupport.OpenStore(t, dataDir)
-	scanID := testsupport.CompletedScan(t, st, root, []store.Node{
-		{Path: root, ParentPath: "", Name: filepath.Base(root), Kind: "dir", SizeBytes: 30, MtimeUnix: 1},
-		{Path: filepath.Join(root, "alpha"), ParentPath: root, Name: "alpha", Kind: "dir", SizeBytes: 20, MtimeUnix: 1},
-		{Path: filepath.Join(root, "beta.log"), ParentPath: root, Name: "beta.log", Kind: "file", SizeBytes: 10, MtimeUnix: 1},
-	})
-
-	svc := app.NewService(cfg, st)
-	h := NewHandler(svc, cfg, filepath.Join("..", "..", "web"))
-	mux := http.NewServeMux()
-	h.Register(mux)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/scans/"+strconv.FormatInt(scanID, 10)+"/explore?path="+url.QueryEscape(root), nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	var payload struct {
-		Summary struct {
-			MatchingItemCount int64 `json:"matching_item_count"`
-		} `json:"summary"`
-		Items []store.Node `json:"items"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatalf("decode payload: %v", err)
-	}
-
-	if payload.Summary.MatchingItemCount != 2 {
-		t.Fatalf("expected 2 matching items, got %d", payload.Summary.MatchingItemCount)
-	}
-	if len(payload.Items) != 2 {
-		t.Fatalf("expected 2 items, got %d", len(payload.Items))
-	}
-}
-
 func TestScanLifecycleFromHTTPToExplore(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -400,7 +334,7 @@ func TestScanLifecycleFromHTTPToExplore(t *testing.T) {
 	for _, item := range explored.Items {
 		sizes[item.Name] = item.SizeBytes
 	}
-	if sizes["root.bin"] != 3 || sizes["nested"] != 5 {
+	if len(explored.Items) != 2 || sizes["root.bin"] != 3 || sizes["nested"] != 5 {
 		t.Fatalf("unexpected scanned items: %+v", explored.Items)
 	}
 }
