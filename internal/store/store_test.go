@@ -387,7 +387,7 @@ func TestCompactSchemaIsSmallerForDeepPaths(t *testing.T) {
 func TestInitReplacesLegacyDatabaseWithEmptyCompactStore(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "scanroot")
-	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	dbPath := filepath.Join(t.TempDir(), "legacy#snapshot.db")
 	insertLegacyFixture(t, dbPath, root, []Node{
 		{Path: root, ParentPath: "", Name: filepath.Base(root), Kind: "dir", SizeBytes: 10},
 		{Path: filepath.Join(root, "old.bin"), ParentPath: root, Name: "old.bin", Kind: "file", SizeBytes: 10},
@@ -711,7 +711,7 @@ func syntheticDeepPathNodes(root string, fileCount int) []Node {
 
 func insertLegacyFixture(t *testing.T, dbPath, root string, nodes []Node) {
 	t.Helper()
-	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s", filepath.ToSlash(dbPath)))
+	db, err := sql.Open("sqlite", sqliteFileURI(dbPath))
 	if err != nil {
 		t.Fatalf("open legacy sqlite: %v", err)
 	}
