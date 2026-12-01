@@ -308,16 +308,7 @@ func TestSnapshotWriterSplitsBatchesAtSQLiteParameterLimit(t *testing.T) {
 	ctx := t.Context()
 	// Limits are connection-local. Let one full chunk fit, then add one
 	// more row so an unchunked insert hits SQLite's real limit.
-	st.db.SetMaxOpenConns(1)
-	conn, err := st.db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, limitErr := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, nodeRowsPerInsert*nodeInsertColumnCount)
-	closeErr := conn.Close()
-	if err := errors.Join(limitErr, closeErr); err != nil {
-		t.Fatalf("set SQLite variable limit: %v", err)
-	}
+	setSQLiteBindLimit(t, st, nodeRowsPerInsert*nodeInsertColumnCount)
 
 	scanID, err := st.QueueRun(ctx, "/scanroot")
 	if err != nil {
@@ -551,6 +542,7 @@ func TestFailInterruptedScansMarksQueuedAndRunningAsFailed(t *testing.T) {
 		t.Fatalf("mark running: %v", err)
 	}
 
+	setSQLiteBindLimit(t, st, 2)
 	finishedAt := time.Now().UTC()
 	interrupted, err := st.FailInterruptedScans(context.Background(), finishedAt)
 	if err != nil {
@@ -653,6 +645,19 @@ func newTestStore(t testing.TB) *Store {
 func newQueryTestStore(t *testing.T) *Store {
 	t.Helper()
 	return openTestStore(t, ":memory:")
+}
+
+func setSQLiteBindLimit(t *testing.T, st *Store, limit int) {
+	t.Helper()
+	st.db.SetMaxOpenConns(1)
+	conn, err := st.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, limitErr := sqlite.Limit(conn, sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+	if err := errors.Join(limitErr, conn.Close()); err != nil {
+		t.Fatalf("set SQLite variable limit: %v", err)
+	}
 }
 
 func openTestStore(t testing.TB, dbPath string) *Store {
