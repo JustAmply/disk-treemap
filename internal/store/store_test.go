@@ -15,6 +15,25 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
+func TestOpenTreatsDatabasePathAsLiteral(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ name, filename string }{
+		{"fragment", "scan#archive.db"},
+		{"percent escape", "scan%20archive.db"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tt.filename)
+			st := openTestStore(t, path)
+			if _, err := st.QueueRun(t.Context(), t.TempDir()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("database was not created at its literal path: %v", err)
+			}
+		})
+	}
+}
+
 func TestListChildrenSortedBySizeThenName(t *testing.T) {
 	t.Parallel()
 	st := newQueryTestStore(t)
