@@ -120,23 +120,3 @@ func CompletedScan(t testing.TB, st *store.Store, root string, nodes []store.Nod
 	}
 	return scanID
 }
-
-// WaitForTerminalScan polls getRun until the scan reports a terminal
-// status (completed, failed, or cancelled).
-func WaitForTerminalScan(t *testing.T, scanID int64, getRun func() (store.ScanRun, error)) store.ScanRun {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	var lastRun store.ScanRun
-	var lastErr error
-	for time.Now().Before(deadline) {
-		run, err := getRun()
-		lastRun = run
-		lastErr = err
-		if err == nil && (run.Status == store.ScanCompleted || run.Status == store.ScanFailed || run.Status == store.ScanCancelled) {
-			return run
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("scan %d did not reach a terminal status in time; last status=%q, last error=%v", scanID, lastRun.Status, lastErr)
-	return store.ScanRun{}
-}
