@@ -95,25 +95,17 @@ func BenchmarkSnapshotReads(b *testing.B) {
 	root := b.TempDir()
 	scanID := insertCompletedScan(b, st, root, benchmarkSnapshotNodes(root, 60, 100))
 
-	for _, tt := range []struct {
-		name string
-		path string
-		want int
-	}{
-		{"root-search", root, 101},
-		{"subtree-search", filepath.Join(root, "dir-000"), 50},
-	} {
-		b.Run(tt.name, func(b *testing.B) {
-			opts := NodeQueryOptions{Limit: 101, Kind: "file", Extension: ".bin"}
-			b.ReportAllocs()
-			for b.Loop() {
-				items, err := st.ListLargestInPathWithOptions(b.Context(), scanID, tt.path, opts)
-				if err != nil || len(items) != tt.want {
-					b.Fatalf("got %d entries, want %d, error %v", len(items), tt.want, err)
-				}
+	b.Run("subtree-search", func(b *testing.B) {
+		path := filepath.Join(root, "dir-000")
+		opts := NodeQueryOptions{Limit: 101, Kind: "file", Extension: ".bin"}
+		b.ReportAllocs()
+		for b.Loop() {
+			items, err := st.ListLargestInPathWithOptions(b.Context(), scanID, path, opts)
+			if err != nil || len(items) != 50 {
+				b.Fatalf("got %d entries, want 50, error %v", len(items), err)
 			}
-		})
-	}
+		}
+	})
 
 	b.Run("recursive-export", func(b *testing.B) {
 		b.ReportAllocs()
@@ -162,16 +154,19 @@ func BenchmarkSearchLargeSnapshotRoot(b *testing.B) {
 func benchmarkSnapshotNodes(root string, dirs, filesPerDir int) []Node {
 	nodes := make([]Node, 0, 1+dirs*(1+filesPerDir))
 	nodes = append(nodes, Node{Path: root, Name: filepath.Base(root), Kind: "dir"})
+	fileNames := make([]string, filesPerDir)
+	for f := range fileNames {
+		extension := ".bin"
+		if f%2 != 0 {
+			extension = ".txt"
+		}
+		fileNames[f] = fmt.Sprintf("file-%03d%s", f, extension)
+	}
 	for d := range dirs {
 		name := fmt.Sprintf("dir-%03d", d)
 		dir := filepath.Join(root, name)
 		nodes = append(nodes, Node{Path: dir, ParentPath: root, Name: name, Kind: "dir"})
-		for f := range filesPerDir {
-			extension := ".bin"
-			if f%2 != 0 {
-				extension = ".txt"
-			}
-			name := fmt.Sprintf("file-%03d%s", f, extension)
+		for f, name := range fileNames {
 			size := int64((d+1)*(f+1) + 1)
 			nodes = append(nodes, Node{Path: filepath.Join(dir, name), ParentPath: dir, Name: name, Kind: "file", SizeBytes: size})
 		}

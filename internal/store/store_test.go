@@ -570,11 +570,12 @@ func BenchmarkListLargestInPath(b *testing.B) {
 	st := newTestStore(b)
 
 	nodes := []Node{{Path: "/scanroot", ParentPath: "", Name: "scanroot", Kind: "dir", SizeBytes: 0}}
-	for i := 0; i < 500; i++ {
+	for i := range 500 {
+		name := fmt.Sprintf("file-%d.bin", i)
 		nodes = append(nodes, Node{
-			Path:       fmt.Sprintf("/scanroot/file-%d.bin", i),
+			Path:       "/scanroot/" + name,
 			ParentPath: "/scanroot",
-			Name:       fmt.Sprintf("file-%d.bin", i),
+			Name:       name,
 			Kind:       "file",
 			SizeBytes:  int64(i + 1),
 		})
@@ -582,10 +583,10 @@ func BenchmarkListLargestInPath(b *testing.B) {
 
 	scanID := insertCompletedScan(b, st, "/scanroot", nodes)
 
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		if _, err := st.ListLargestInPathWithOptions(context.Background(), scanID, "/scanroot", NodeQueryOptions{Limit: 200, Sort: "size_desc"}); err != nil {
-			b.Fatalf("list largest: %v", err)
+	for b.Loop() {
+		items, err := st.ListLargestInPathWithOptions(b.Context(), scanID, "/scanroot", NodeQueryOptions{Limit: 200, Sort: "size_desc"})
+		if err != nil || len(items) != 200 {
+			b.Fatalf("got %d entries, want 200, error %v", len(items), err)
 		}
 	}
 }
