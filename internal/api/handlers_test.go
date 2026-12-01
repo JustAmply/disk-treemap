@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"image"
+	"image/color"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -40,6 +41,12 @@ func TestBrandingAssetsUseRealTransparency(t *testing.T) {
 				t.Fatalf("decode png: %v", err)
 			}
 
+			pixelAt := func(x, y int) color.RGBA64 {
+				return color.RGBA64Model.Convert(img.At(x, y)).(color.RGBA64)
+			}
+			if img, ok := img.(image.RGBA64Image); ok {
+				pixelAt = img.RGBA64At
+			}
 			bounds := img.Bounds()
 			corners := [][2]int{
 				{bounds.Min.X, bounds.Min.Y},
@@ -48,61 +55,39 @@ func TestBrandingAssetsUseRealTransparency(t *testing.T) {
 				{bounds.Max.X - 1, bounds.Max.Y - 1},
 			}
 			for _, corner := range corners {
-				_, _, _, alpha := img.At(corner[0], corner[1]).RGBA()
-				if alpha != 0 {
-					t.Fatalf("expected transparent corner pixel at %v, got alpha %d", corner, alpha)
+				if pixel := pixelAt(corner[0], corner[1]); pixel.A != 0 {
+					t.Fatalf("expected transparent corner pixel at %v, got alpha %d", corner, pixel.A)
 				}
 			}
 
-			var transparentPixels int
-			var opaquePixels int
-			var lightFringePixels int
+			hasOpaquePixel := false
 			for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 				for x := bounds.Min.X; x < bounds.Max.X; x++ {
-					red, green, blue, alpha := img.At(x, y).RGBA()
-					switch {
-					case alpha == 0:
-						transparentPixels++
-					case alpha == 0xffff:
-						opaquePixels++
-					}
-					if alpha > 0 && isLightNeutralPixel(red, green, blue) && hasTransparentNeighbor(img, x, y) {
-						lightFringePixels++
+					pixel := pixelAt(x, y)
+					hasOpaquePixel = hasOpaquePixel || pixel.A == 0xffff
+					if pixel.A > 0 && isLightNeutralPixel(pixel) && hasTransparentNeighbor(pixelAt, bounds, x, y) {
+						t.Fatalf("light neutral pixel at (%d, %d) borders transparency", x, y)
 					}
 				}
 			}
 
-			if transparentPixels == 0 {
-				t.Fatal("expected at least one fully transparent pixel")
-			}
-			if opaquePixels == 0 {
+			if !hasOpaquePixel {
 				t.Fatal("expected at least one fully opaque foreground pixel")
-			}
-			if lightFringePixels > 0 {
-				t.Fatalf("expected no light opaque fringe pixels touching transparency, found %d", lightFringePixels)
 			}
 		})
 	}
 }
 
-func isLightNeutralPixel(red, green, blue uint32) bool {
-	minChannel := min(red, green, blue)
-	maxChannel := max(red, green, blue)
+func isLightNeutralPixel(pixel color.RGBA64) bool {
+	minChannel := min(pixel.R, pixel.G, pixel.B)
+	maxChannel := max(pixel.R, pixel.G, pixel.B)
 	return minChannel >= 0x9191 && maxChannel-minChannel <= 0x3737
 }
 
-func hasTransparentNeighbor(img image.Image, x, y int) bool {
-	bounds := img.Bounds()
-	for neighborY := y - 1; neighborY <= y+1; neighborY++ {
-		for neighborX := x - 1; neighborX <= x+1; neighborX++ {
-			if neighborX == x && neighborY == y {
-				continue
-			}
-			if neighborX < bounds.Min.X || neighborX >= bounds.Max.X || neighborY < bounds.Min.Y || neighborY >= bounds.Max.Y {
-				continue
-			}
-			_, _, _, alpha := img.At(neighborX, neighborY).RGBA()
-			if alpha == 0 {
+func hasTransparentNeighbor(pixelAt func(int, int) color.RGBA64, bounds image.Rectangle, x, y int) bool {
+	for neighborY := max(y-1, bounds.Min.Y); neighborY < min(y+2, bounds.Max.Y); neighborY++ {
+		for neighborX := max(x-1, bounds.Min.X); neighborX < min(x+2, bounds.Max.X); neighborX++ {
+			if (neighborX != x || neighborY != y) && pixelAt(neighborX, neighborY).A == 0 {
 				return true
 			}
 		}
