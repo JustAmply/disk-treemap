@@ -1,11 +1,5 @@
-# Repository guidance
+# disk-treemap
 
-## Validation
-
-- On Windows, run `./scripts/check.ps1` before handing off changes. If a check cannot run, report the skipped command and reason instead of claiming full validation.
-- Changes to `Dockerfile`, `docker-compose*.yaml`, or `web/` require an actual image build. `docker compose config` validates configuration only and must not be reported as a successful image build.
-
-## Filesystem path invariant
-
-- Any new HTTP input that selects a filesystem path must pass through `pathutil.NormalizeWithinRoot` before store or filesystem access.
-- Add a test that proves a path outside `ANALYZE_ROOT` is rejected for every new path-accepting endpoint.
+- On Windows, run `./scripts/check.ps1` before handoff.
+- Build the image after changes to `Dockerfile`, `docker-compose*.yaml`, or `web/`. `docker compose config` checks Compose configuration only.
+- Normalize filesystem paths from new HTTP inputs with `pathutil.NormalizeWithinRoot` before store or filesystem access. Test every new path-accepting endpoint with a path outside `ANALYZE_ROOT` and assert rejection.
