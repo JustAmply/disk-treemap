@@ -73,6 +73,26 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 	if len(view.Items) != 1 || !view.HasMore || view.NextOffset != 2 || view.Summary.MatchingItemCount != 3 {
 		t.Fatalf("page: %+v", view)
 	}
+	t.Run("date filter bounds the treemap and preserves page totals", func(t *testing.T) {
+		rec := get(prefix + "/explore?" + pathQuery + "&modified_before=2&sort=name_asc&limit=1&offset=1")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("filtered page: %d %s", rec.Code, rec.Body.String())
+		}
+		var filtered app.FolderViewResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &filtered); err != nil {
+			t.Fatal(err)
+		}
+		if len(filtered.Items) != 1 || filtered.Items[0].Name != "sub" || filtered.HasMore || filtered.NextOffset != 2 {
+			t.Fatalf("filtered page: %+v", filtered)
+		}
+		summary := filtered.Summary
+		if !summary.HasActiveFilters || summary.TotalBytes != 70 || summary.VisibleBytes != 60 || summary.MatchingItemCount != 2 {
+			t.Fatalf("filtered summary: %+v", summary)
+		}
+		if tiles := filtered.Treemap.Children; len(tiles) != 2 || tiles[0].Name != "sub" || len(tiles[0].Children) != 0 || !tiles[1].Synthetic {
+			t.Fatalf("filtered treemap: %+v", tiles)
+		}
+	})
 	rec = get(prefix + "/largest?" + pathQuery + "&extension=.txt&modified_before=2&limit=1")
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())
