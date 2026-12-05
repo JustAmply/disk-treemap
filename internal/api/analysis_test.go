@@ -62,12 +62,6 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 			t.Fatalf("invalid filter %s: %d %s", query, rec.Code, rec.Body.String())
 		}
 	}
-	for _, endpoint := range []string{"diff?base=" + strconv.FormatInt(before, 10) + "&", "extensions?", "export?format=csv&", "export?format=json&"} {
-		rec := get(prefix + "/" + endpoint + "path=" + url.QueryEscape(filepath.Dir(root)))
-		if rec.Code != 400 {
-			t.Fatalf("outside root %s: %d %s", endpoint, rec.Code, rec.Body.String())
-		}
-	}
 	rec := get(prefix + "/explore?" + pathQuery + "&limit=1&offset=1")
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())

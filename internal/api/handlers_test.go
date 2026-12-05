@@ -19,6 +19,7 @@ import (
 
 	"github.com/justamply/disk-treemap/internal/app"
 	"github.com/justamply/disk-treemap/internal/config"
+	"github.com/justamply/disk-treemap/internal/pathutil"
 	"github.com/justamply/disk-treemap/internal/scancontrol"
 	"github.com/justamply/disk-treemap/internal/store"
 	"github.com/justamply/disk-treemap/internal/testsupport"
@@ -132,6 +133,29 @@ func TestStaticIndexReferencesBrandingAssets(t *testing.T) {
 	}
 }
 
+func TestFolderRoutesRejectPathsBeforeServiceAccess(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join(t.TempDir(), "root")
+	mux := http.NewServeMux()
+	NewHandler(nil, config.Config{AnalyzeRoot: root}, "").Register(mux)
+	paths := map[string]error{
+		root + "-sibling": pathutil.ErrPathOutsideRoot,
+		"relative":        pathutil.ErrPathNotAbsolute,
+	}
+	for endpoint := range folderRoutes {
+		t.Run(endpoint, func(t *testing.T) {
+			for path, wantError := range paths {
+				target := "/api/v1/scans/1/" + endpoint + "?base=2&path=" + url.QueryEscape(path)
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), wantError.Error()) {
+					t.Errorf("path %q: expected 400 with %q, got %d: %s", path, wantError, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
 func TestFolderViewEndpoints(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -153,17 +177,6 @@ func TestFolderViewEndpoints(t *testing.T) {
 	mux := http.NewServeMux()
 	h.Register(mux)
 	baseURL := "/api/v1/scans/" + strconv.FormatInt(scanID, 10)
-	for _, endpoint := range []string{"children", "explore", "largest"} {
-		t.Run(endpoint+" rejects outside root", func(t *testing.T) {
-			path := baseURL + "/" + endpoint + "?path=" + url.QueryEscape(filepath.Dir(root))
-			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
-			}
-		})
-	}
-
 	childrenReq := httptest.NewRequest(http.MethodGet, baseURL+"/children?path="+url.QueryEscape(root)+"&type=file&limit=1", nil)
 	childrenRec := httptest.NewRecorder()
 	mux.ServeHTTP(childrenRec, childrenReq)

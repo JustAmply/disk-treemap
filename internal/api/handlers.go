@@ -97,6 +97,17 @@ func (h *Handler) handleScans(w http.ResponseWriter, r *http.Request) {
 	h.handleStartScan(w, r)
 }
 
+type folderRoute func(*Handler, http.ResponseWriter, *http.Request, int64, app.FolderViewRequest)
+
+var folderRoutes = map[string]folderRoute{
+	"children":   (*Handler).handleGetChildren,
+	"diff":       (*Handler).handleDiff,
+	"explore":    (*Handler).handleGetFolderView,
+	"export":     (*Handler).handleExport,
+	"extensions": (*Handler).handleExtensions,
+	"largest":    (*Handler).handleGetLargest,
+}
+
 func (h *Handler) handleStartScan(w http.ResponseWriter, r *http.Request) {
 	scanID, err := h.svc.StartScan(r.Context())
 	if err != nil {
@@ -139,6 +150,11 @@ func (h *Handler) handleScanRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if route, ok := folderRoutes[parts[1]]; ok {
+		h.serveFolderRoute(w, r, scanID, route)
+		return
+	}
+
 	switch parts[1] {
 	case "diagnostics":
 		if r.Method != http.MethodGet {
@@ -161,15 +177,6 @@ func (h *Handler) handleScanRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "cancelling"})
-	case "diff", "extensions", "export":
-		h.handleAnalysis(w, r, scanID, parts[1])
-
-	case "children":
-		h.handleGetChildren(w, r, scanID)
-	case "explore":
-		h.handleGetFolderView(w, r, scanID)
-	case "largest":
-		h.handleGetLargest(w, r, scanID)
 	default:
 		writeJSONError(w, http.StatusNotFound, "not found")
 	}
@@ -194,7 +201,7 @@ func (h *Handler) handleGetScan(w http.ResponseWriter, r *http.Request, scanID i
 	writeJSON(w, http.StatusOK, run)
 }
 
-func (h *Handler) handleGetChildren(w http.ResponseWriter, r *http.Request, scanID int64) {
+func (h *Handler) serveFolderRoute(w http.ResponseWriter, r *http.Request, scanID int64, route folderRoute) {
 	if r.Method != http.MethodGet {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -205,7 +212,15 @@ func (h *Handler) handleGetChildren(w http.ResponseWriter, r *http.Request, scan
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	request.Path, err = pathutil.NormalizeWithinRoot(h.cfg.AnalyzeRoot, request.Path)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	route(h, w, r, scanID, request)
+}
 
+func (h *Handler) handleGetChildren(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
 	resp, err := h.svc.GetChildren(r.Context(), scanID, request)
 	if err != nil {
 		h.handleDomainError(w, err)
@@ -215,18 +230,7 @@ func (h *Handler) handleGetChildren(w http.ResponseWriter, r *http.Request, scan
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) handleGetFolderView(w http.ResponseWriter, r *http.Request, scanID int64) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
-	request, err := parseFolderViewRequest(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
+func (h *Handler) handleGetFolderView(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
 	resp, err := h.svc.GetFolderView(r.Context(), scanID, request)
 	if err != nil {
 		h.handleDomainError(w, err)
@@ -236,18 +240,7 @@ func (h *Handler) handleGetFolderView(w http.ResponseWriter, r *http.Request, sc
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (h *Handler) handleGetLargest(w http.ResponseWriter, r *http.Request, scanID int64) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
-	request, err := parseFolderViewRequest(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
+func (h *Handler) handleGetLargest(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
 	resp, err := h.svc.GetLargest(r.Context(), scanID, request)
 	if err != nil {
 		h.handleDomainError(w, err)

@@ -47,6 +47,19 @@ jobs:
       - name: Report aggregate coverage
         run: go tool cover -func=coverage.out
 
+  windows-check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Run Windows checks
+        shell: pwsh
+        run: ./scripts/check.ps1
+
   docker-check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -54,6 +67,9 @@ jobs:
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@v7
+
+      - name: Validate Compose configuration
+        run: docker compose config --quiet
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

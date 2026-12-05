@@ -13,52 +13,33 @@ import (
 	"time"
 
 	"github.com/justamply/disk-treemap/internal/app"
-	"github.com/justamply/disk-treemap/internal/pathutil"
 	"github.com/justamply/disk-treemap/internal/store"
 )
 
-func (h *Handler) handleAnalysis(w http.ResponseWriter, r *http.Request, scanID int64, action string) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+func (h *Handler) handleDiff(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
+	base, err := parseInt64Query(r, "base", 0)
+	if err != nil || base <= 0 {
+		writeJSONError(w, http.StatusBadRequest, "base must be a positive scan ID")
 		return
 	}
-	request, err := parseFolderViewRequest(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	switch action {
-	case "diff":
-		base, err := parseInt64Query(r, "base", 0)
-		if err != nil || base <= 0 {
-			writeJSONError(w, http.StatusBadRequest, "base must be a positive scan ID")
-			return
-		}
-		result, err := h.svc.CompareSnapshots(r.Context(), base, scanID, request)
-		if err != nil {
-			h.handleDomainError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, result)
-	case "extensions":
-		items, err := h.svc.SummarizeExtensions(r.Context(), scanID, request)
-		if err != nil {
-			h.handleDomainError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"items": items})
-	case "export":
-		h.handleExport(w, r, scanID, request)
-	}
-}
-
-func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
-	normalized, err := pathutil.NormalizeWithinRoot(h.cfg.AnalyzeRoot, request.Path)
+	result, err := h.svc.CompareSnapshots(r.Context(), base, scanID, request)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
-	request.Path = normalized
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) handleExtensions(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
+	items, err := h.svc.SummarizeExtensions(r.Context(), scanID, request)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) handleExport(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
 	format := r.URL.Query().Get("format")
 	if format == "" {
 		format = "csv"
