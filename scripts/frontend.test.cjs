@@ -143,6 +143,24 @@ const selectableView = {
   items: selectableFiles, treemap: { children: selectableFiles }, has_more: false,
 };
 
+test('folder summary uses server totals with a grouped treemap', async () => {
+  const groupedView = {
+    ...selectableView,
+    summary: {
+      total_bytes: 300, visible_bytes: 80, returned_item_count: 2,
+      matching_item_count: 6, is_result_truncated: true,
+    },
+    treemap: { children: [{ name: 'Smaller items', synthetic: true, size_bytes: 80, hidden_item_count: 6 }] },
+  };
+  const { el, treemaps } = await mount({ handler(url) {
+    if (url.pathname.endsWith('/explore')) return groupedView;
+  } });
+  assert.equal(treemaps[0].tree.children.length, 1);
+  assert.equal(el('summarySize').textContent, '300 B');
+  assert.equal(el('summaryShown').textContent, '80 B');
+  assert.equal(el('summaryItems').textContent, '2 / 6');
+});
+
 test('inspector and treemap selection reuse the rendered rows and chart', async () => {
   const { el, timers, treemaps } = await mount({ handler(url) {
     if (url.pathname.endsWith('/explore')) return selectableView;
