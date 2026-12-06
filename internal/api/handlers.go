@@ -97,17 +97,6 @@ func (h *Handler) handleScans(w http.ResponseWriter, r *http.Request) {
 	h.handleStartScan(w, r)
 }
 
-type folderRoute func(*Handler, http.ResponseWriter, *http.Request, int64, app.FolderViewRequest)
-
-var folderRoutes = map[string]folderRoute{
-	"children":   (*Handler).handleGetChildren,
-	"diff":       (*Handler).handleDiff,
-	"explore":    (*Handler).handleGetFolderView,
-	"export":     (*Handler).handleExport,
-	"extensions": (*Handler).handleExtensions,
-	"largest":    (*Handler).handleGetLargest,
-}
-
 func (h *Handler) handleStartScan(w http.ResponseWriter, r *http.Request) {
 	scanID, err := h.svc.StartScan(r.Context())
 	if err != nil {
@@ -201,86 +190,6 @@ func (h *Handler) handleGetScan(w http.ResponseWriter, r *http.Request, scanID i
 	writeJSON(w, http.StatusOK, run)
 }
 
-func (h *Handler) serveFolderRoute(w http.ResponseWriter, r *http.Request, scanID int64, route folderRoute) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
-		return
-	}
-
-	request, err := parseFolderViewRequest(r)
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	request.Path, err = pathutil.NormalizeWithinRoot(h.cfg.AnalyzeRoot, request.Path)
-	if err != nil {
-		h.handleDomainError(w, err)
-		return
-	}
-	route(h, w, r, scanID, request)
-}
-
-func (h *Handler) handleGetChildren(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
-	resp, err := h.svc.GetChildren(r.Context(), scanID, request)
-	if err != nil {
-		h.handleDomainError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (h *Handler) handleGetFolderView(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
-	resp, err := h.svc.GetFolderView(r.Context(), scanID, request)
-	if err != nil {
-		h.handleDomainError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func (h *Handler) handleGetLargest(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
-	resp, err := h.svc.GetLargest(r.Context(), scanID, request)
-	if err != nil {
-		h.handleDomainError(w, err)
-		return
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-func parseFolderViewRequest(r *http.Request) (app.FolderViewRequest, error) {
-	limit, err := parseIntQuery(r, "limit", 0)
-	if err != nil {
-		return app.FolderViewRequest{}, err
-	}
-	minSize, err := parseInt64Query(r, "min_size", 0)
-	if err != nil {
-		return app.FolderViewRequest{}, err
-	}
-
-	offset, err := parseIntQuery(r, "offset", 0)
-	if err != nil {
-		return app.FolderViewRequest{}, err
-	}
-	modifiedBefore, err := parseInt64Query(r, "modified_before", 0)
-	if err != nil {
-		return app.FolderViewRequest{}, err
-	}
-	return app.FolderViewRequest{
-		Offset:         offset,
-		Extension:      r.URL.Query().Get("extension"),
-		ModifiedBefore: modifiedBefore,
-		Path:           r.URL.Query().Get("path"),
-		Limit:          limit,
-		Query:          r.URL.Query().Get("q"),
-		Kind:           r.URL.Query().Get("type"),
-		MinSize:        minSize,
-		Sort:           r.URL.Query().Get("sort"),
-	}, nil
-}
-
 func (h *Handler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, pathutil.ErrPathNotAbsolute), errors.Is(err, pathutil.ErrPathOutsideRoot):
@@ -313,30 +222,6 @@ func (h *Handler) handleStatic(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.staticFS.ServeHTTP(w, r)
-}
-
-func parseIntQuery(r *http.Request, key string, defaultValue int) (int, error) {
-	v := strings.TrimSpace(r.URL.Query().Get(key))
-	if v == "" {
-		return defaultValue, nil
-	}
-	parsed, err := strconv.Atoi(v)
-	if err != nil {
-		return 0, errors.New("invalid " + key)
-	}
-	return parsed, nil
-}
-
-func parseInt64Query(r *http.Request, key string, defaultValue int64) (int64, error) {
-	v := strings.TrimSpace(r.URL.Query().Get(key))
-	if v == "" {
-		return defaultValue, nil
-	}
-	parsed, err := strconv.ParseInt(v, 10, 64)
-	if err != nil {
-		return 0, errors.New("invalid " + key)
-	}
-	return parsed, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

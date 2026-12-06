@@ -806,9 +806,8 @@ func TestGetFolderViewReturnsBoundedTreeAndHiddenBucket(t *testing.T) {
 	svc := NewService(cfg, st)
 
 	view, err := svc.GetFolderView(context.Background(), scanID, FolderViewRequest{
-		Path:  root,
-		Limit: 999,
-		Sort:  "size_desc",
+		Path:             root,
+		NodeQueryOptions: store.NodeQueryOptions{Limit: 999, Sort: "size_desc"},
 	})
 	if err != nil {
 		t.Fatalf("get explore: %v", err)
@@ -864,12 +863,11 @@ func TestFolderViewTreemapEnforcesServerNodeBudget(t *testing.T) {
 	}
 
 	view := &folderView{}
-	tree, err := view.buildTreemap(context.Background(), 1, store.Node{
-		Path:      root,
-		Name:      filepath.Base(root),
-		Kind:      "dir",
-		SizeBytes: int64(len(items)),
-	}, items, store.ChildAggregate{Count: int64(len(items)), TotalBytes: int64(len(items))}, false)
+	tree, err := view.buildTreemap(context.Background(), 1, store.FolderPage{
+		Folder: store.Node{Path: root, Name: filepath.Base(root), Kind: "dir", SizeBytes: int64(len(items))},
+		Items:  items,
+		Totals: store.ChildAggregate{Count: int64(len(items)), TotalBytes: int64(len(items))},
+	})
 	if err != nil {
 		t.Fatalf("build bounded treemap: %v", err)
 	}
@@ -894,7 +892,7 @@ func BenchmarkFolderViewWide(b *testing.B) {
 	}
 	scanID := testsupport.CompletedScan(b, st, root, nodes)
 	svc := NewService(testsupport.TestConfig(root, dataDir), st)
-	request := FolderViewRequest{Path: root, Limit: 50}
+	request := FolderViewRequest{Path: root, NodeQueryOptions: store.NodeQueryOptions{Limit: 50}}
 	b.ReportAllocs()
 	for b.Loop() {
 		view, err := svc.GetFolderView(b.Context(), scanID, request)
@@ -909,17 +907,17 @@ func TestFolderViewNormalizesLimitsAndRejectsInvalidFilters(t *testing.T) {
 	root := t.TempDir()
 	view := newFolderView(root, 10, nil)
 
-	_, err := view.normalize(FolderViewRequest{Path: root, Kind: "wat"}, 10, 10)
+	_, err := view.normalize(FolderViewRequest{Path: root, NodeQueryOptions: store.NodeQueryOptions{Kind: "wat"}}, 10, 10)
 	if err == nil {
 		t.Fatalf("expected error for invalid type")
 	}
 
-	_, err = view.normalize(FolderViewRequest{Path: root, Sort: "wat"}, 10, 10)
+	_, err = view.normalize(FolderViewRequest{Path: root, NodeQueryOptions: store.NodeQueryOptions{Sort: "wat"}}, 10, 10)
 	if err == nil {
 		t.Fatalf("expected error for invalid sort")
 	}
 
-	normalized, err := view.normalize(FolderViewRequest{Path: root, Limit: 999}, 2, 2)
+	normalized, err := view.normalize(FolderViewRequest{Path: root, NodeQueryOptions: store.NodeQueryOptions{Limit: 999}}, 2, 2)
 	if err != nil {
 		t.Fatalf("normalize bounded request: %v", err)
 	}

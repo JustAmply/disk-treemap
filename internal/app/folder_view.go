@@ -10,24 +10,13 @@ import (
 )
 
 const (
-	folderViewExpandedDirLimit = 12
-	folderViewBranchLimit      = 14
-	folderViewDescendantBudget = 240
-	folderViewSyntheticMinByte = 1
-	largestDefaultLimit        = 100
-	largestMaxLimit            = 1000
+	largestDefaultLimit = 100
+	largestMaxLimit     = 1000
 )
 
 type FolderViewRequest struct {
-	Offset         int
-	Extension      string
-	ModifiedBefore int64
-	Path           string
-	Limit          int
-	Query          string
-	Kind           string
-	MinSize        int64
-	Sort           string
+	Path string
+	store.NodeQueryOptions
 }
 
 type ChildrenResponse struct {
@@ -61,22 +50,6 @@ type FolderViewSummary struct {
 	HiddenItemCount   int64  `json:"hidden_item_count"`
 	HasActiveFilters  bool   `json:"has_active_filters"`
 	IsResultTruncated bool   `json:"is_result_truncated"`
-}
-
-type FolderViewTreemapNode struct {
-	AllocatedBytes *int64 `json:"allocated_bytes"`
-	Incomplete     bool   `json:"incomplete"`
-	Excluded       bool   `json:"excluded"`
-	Hardlink       bool   `json:"hardlink"`
-
-	Name            string                  `json:"name"`
-	Path            string                  `json:"path,omitempty"`
-	Type            string                  `json:"type"`
-	SizeBytes       int64                   `json:"size_bytes"`
-	Clickable       bool                    `json:"clickable"`
-	Synthetic       bool                    `json:"synthetic,omitempty"`
-	HiddenItemCount int64                   `json:"hidden_item_count,omitempty"`
-	Children        []FolderViewTreemapNode `json:"children,omitempty"`
 }
 
 type FolderViewResponse struct {
@@ -116,7 +89,7 @@ func (v *folderView) children(ctx context.Context, scanID int64, request FolderV
 	if err != nil {
 		return ChildrenResponse{}, err
 	}
-	children, err := v.store.ListChildrenWithOptions(ctx, scanID, normalized.Path, normalized.storeOptions())
+	children, err := v.store.ListChildrenWithOptions(ctx, scanID, normalized.Path, normalized.NodeQueryOptions)
 	if err != nil {
 		return ChildrenResponse{}, err
 	}
@@ -135,7 +108,7 @@ func (v *folderView) largest(ctx context.Context, scanID int64, request FolderVi
 		return LargestResponse{}, err
 	}
 
-	options := normalized.storeOptions()
+	options := normalized.NodeQueryOptions
 	options.Limit++
 	items, err := v.store.ListLargestInPathWithOptions(ctx, scanID, normalized.Path, options)
 	if err != nil {
@@ -161,24 +134,24 @@ func (v *folderView) read(ctx context.Context, scanID int64, request FolderViewR
 		return FolderViewResponse{}, err
 	}
 
-	currentNode, items, aggregate, err := v.store.ReadFolderPage(ctx, scanID, normalized.Path, normalized.storeOptions())
+	page, err := v.store.ReadFolderPage(ctx, scanID, normalized.Path, normalized.NodeQueryOptions)
 	if err != nil {
 		return FolderViewResponse{}, err
 	}
 
-	summary := summarizeFolderView(currentNode, items, aggregate, normalized)
-	treemap, err := v.buildTreemap(ctx, scanID, currentNode, items, aggregate, summary.HasActiveFilters)
+	summary := summarizeFolderView(page)
+	treemap, err := v.buildTreemap(ctx, scanID, page)
 	if err != nil {
 		return FolderViewResponse{}, err
 	}
 
 	return FolderViewResponse{
-		HasMore:    int64(normalized.Offset+len(items)) < aggregate.Count,
-		NextOffset: normalized.Offset + len(items),
+		HasMore:    int64(normalized.Offset+len(page.Items)) < page.Totals.Count,
+		NextOffset: normalized.Offset + len(page.Items),
 		ScanID:     scanID,
 		Path:       normalized.Path,
 		Summary:    summary,
-		Items:      items,
+		Items:      page.Items,
 		Treemap:    treemap,
 	}, nil
 }
@@ -227,20 +200,8 @@ func (v *folderView) normalize(request FolderViewRequest, maxLimit, defaultLimit
 	return request, nil
 }
 
-func (request FolderViewRequest) storeOptions() store.NodeQueryOptions {
-	return store.NodeQueryOptions{
-		Limit:          request.Limit,
-		Offset:         request.Offset,
-		Extension:      request.Extension,
-		ModifiedBefore: request.ModifiedBefore,
-		Query:          request.Query,
-		Kind:           request.Kind,
-		MinSize:        request.MinSize,
-		Sort:           request.Sort,
-	}
-}
-
-func summarizeFolderView(current store.Node, items []store.Node, aggregate store.ChildAggregate, request FolderViewRequest) FolderViewSummary {
+func summarizeFolderView(page store.FolderPage) FolderViewSummary {
+	current := page.Folder
 	summary := FolderViewSummary{
 		AllocatedBytes:    current.AllocatedBytes,
 		Incomplete:        current.Incomplete,
@@ -248,14 +209,14 @@ func summarizeFolderView(current store.Node, items []store.Node, aggregate store
 		Hardlink:          current.Hardlink,
 		Name:              current.Name,
 		TotalBytes:        current.SizeBytes,
-		VisibleBytes:      aggregate.TotalBytes,
-		MatchingItemCount: aggregate.Count,
-		ReturnedItemCount: len(items),
-		HiddenItemCount:   maxInt64(aggregate.Count-int64(len(items)), 0),
-		HasActiveFilters:  request.Query != "" || request.Kind != "" || request.MinSize > 0 || request.Extension != "" || request.ModifiedBefore > 0,
+		VisibleBytes:      page.Totals.TotalBytes,
+		MatchingItemCount: page.Totals.Count,
+		ReturnedItemCount: len(page.Items),
+		HiddenItemCount:   max(page.Totals.Count-int64(len(page.Items)), 0),
+		HasActiveFilters:  page.HasActiveFilters,
 	}
 	summary.IsResultTruncated = summary.HiddenItemCount > 0
-	for _, item := range items {
+	for _, item := range page.Items {
 		switch item.Kind {
 		case "dir":
 			summary.VisibleDirCount++
@@ -264,151 +225,4 @@ func summarizeFolderView(current store.Node, items []store.Node, aggregate store
 		}
 	}
 	return summary
-}
-
-func (v *folderView) buildTreemap(
-	ctx context.Context,
-	scanID int64,
-	rootNode store.Node,
-	items []store.Node,
-	aggregate store.ChildAggregate,
-	hasFilters bool,
-) (FolderViewTreemapNode, error) {
-	root := toFolderViewTreemapNode(rootNode)
-	root.Clickable = false
-	visibleItemLimit := minInt(len(items), folderViewDescendantBudget)
-	if aggregate.Count > int64(visibleItemLimit) && visibleItemLimit == folderViewDescendantBudget {
-		visibleItemLimit--
-	}
-	root.Children = make([]FolderViewTreemapNode, 0, visibleItemLimit+1)
-
-	var renderedBytes int64
-	for _, item := range items[:visibleItemLimit] {
-		root.Children = append(root.Children, toFolderViewTreemapNode(item))
-		renderedBytes += item.SizeBytes
-	}
-
-	hiddenRootItems := aggregate.Count - int64(visibleItemLimit)
-	hiddenRootBytes := aggregate.TotalBytes - renderedBytes
-	if hiddenRootBytes < 0 {
-		hiddenRootBytes = 0
-	}
-	if hiddenRootItems > 0 {
-		root.Children = append(root.Children, buildSyntheticFolderViewNode(hiddenRootItems, hiddenRootBytes))
-	}
-
-	if hasFilters || len(root.Children) == 0 {
-		return root, nil
-	}
-
-	remainingBudget := folderViewDescendantBudget - len(root.Children)
-	if remainingBudget <= 1 {
-		return root, nil
-	}
-
-	expandedDirs := 0
-	for idx := range root.Children {
-		child := &root.Children[idx]
-		if child.Type != "dir" || child.Synthetic {
-			continue
-		}
-		if expandedDirs >= folderViewExpandedDirLimit || remainingBudget <= 1 {
-			break
-		}
-
-		aggregate, err := v.store.AggregateChildrenWithOptions(ctx, scanID, child.Path, store.NodeQueryOptions{})
-		if err != nil {
-			return FolderViewTreemapNode{}, err
-		}
-		if aggregate.Count == 0 {
-			continue
-		}
-
-		branchLimit := minInt(folderViewBranchLimit, remainingBudget)
-		if aggregate.Count > int64(branchLimit) && branchLimit == remainingBudget {
-			branchLimit--
-		}
-		if branchLimit < 1 {
-			break
-		}
-		grandchildren, err := v.store.ListChildrenWithOptions(ctx, scanID, child.Path, store.NodeQueryOptions{
-			Limit: branchLimit,
-			Sort:  "size_desc",
-		})
-		if err != nil {
-			return FolderViewTreemapNode{}, err
-		}
-		if len(grandchildren) == 0 {
-			continue
-		}
-
-		child.Children = make([]FolderViewTreemapNode, 0, len(grandchildren)+1)
-		var renderedGrandchildBytes int64
-		for _, grandchild := range grandchildren {
-			child.Children = append(child.Children, toFolderViewTreemapNode(grandchild))
-			renderedGrandchildBytes += grandchild.SizeBytes
-		}
-
-		hiddenGrandchildren := aggregate.Count - int64(len(grandchildren))
-		hiddenGrandchildBytes := child.SizeBytes - renderedGrandchildBytes
-		if hiddenGrandchildBytes < 0 {
-			hiddenGrandchildBytes = 0
-		}
-		if hiddenGrandchildren > 0 {
-			child.Children = append(child.Children, buildSyntheticFolderViewNode(hiddenGrandchildren, hiddenGrandchildBytes))
-		}
-
-		expandedDirs++
-		remainingBudget -= len(child.Children)
-	}
-
-	return root, nil
-}
-
-func toFolderViewTreemapNode(node store.Node) FolderViewTreemapNode {
-	return FolderViewTreemapNode{
-		AllocatedBytes: node.AllocatedBytes,
-		Incomplete:     node.Incomplete,
-		Excluded:       node.Excluded,
-		Hardlink:       node.Hardlink,
-		Name:           node.Name,
-		Path:           node.Path,
-		Type:           node.Kind,
-		SizeBytes:      node.SizeBytes,
-		Clickable:      node.Kind == "dir",
-	}
-}
-
-func buildSyntheticFolderViewNode(hiddenCount, hiddenBytes int64) FolderViewTreemapNode {
-	if hiddenBytes < folderViewSyntheticMinByte {
-		hiddenBytes = folderViewSyntheticMinByte
-	}
-
-	label := "remaining item"
-	if hiddenCount != 1 {
-		label = "remaining items"
-	}
-
-	return FolderViewTreemapNode{
-		Name:            fmt.Sprintf("%d %s", hiddenCount, label),
-		Type:            "group",
-		SizeBytes:       hiddenBytes,
-		Clickable:       false,
-		Synthetic:       true,
-		HiddenItemCount: hiddenCount,
-	}
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
-
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }

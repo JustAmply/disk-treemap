@@ -17,7 +17,7 @@ import (
 )
 
 func (h *Handler) handleDiff(w http.ResponseWriter, r *http.Request, scanID int64, request app.FolderViewRequest) {
-	base, err := parseInt64Query(r, "base", 0)
+	base, err := parseInt64Query(r.URL.Query(), "base")
 	if err != nil || base <= 0 {
 		writeJSONError(w, http.StatusBadRequest, "base must be a positive scan ID")
 		return

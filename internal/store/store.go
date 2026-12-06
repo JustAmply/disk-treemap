@@ -107,6 +107,13 @@ type ChildAggregate struct {
 	TotalBytes int64
 }
 
+type FolderPage struct {
+	Folder           Node
+	Items            []Node
+	Totals           ChildAggregate
+	HasActiveFilters bool
+}
+
 type snapshotFolderTotal struct {
 	ChildAggregate
 	sumUnavailable bool
@@ -804,25 +811,25 @@ func (s *Store) getNodeByID(ctx context.Context, scanID, nodeID int64, rootPath,
 	return compactRowToNode(cleanPath, compactParentPath(rootPath, cleanPath), row), nil
 }
 
-func (s *Store) ReadFolderPage(ctx context.Context, scanID int64, path string, opts NodeQueryOptions) (Node, []Node, ChildAggregate, error) {
+func (s *Store) ReadFolderPage(ctx context.Context, scanID int64, path string, opts NodeQueryOptions) (FolderPage, error) {
 	rootPath, id, err := s.resolveNodeID(ctx, scanID, path)
 	if err != nil {
-		return Node{}, nil, ChildAggregate{}, err
+		return FolderPage{}, err
 	}
 	items, err := s.listChildrenByID(ctx, scanID, id, path, opts)
 	if err != nil {
-		return Node{}, nil, ChildAggregate{}, err
+		return FolderPage{}, err
 	}
-	total, err := s.aggregateChildrenByID(ctx, scanID, id, opts)
+	totals, hasFilters, err := s.aggregateChildrenByID(ctx, scanID, id, opts)
 	if err != nil {
-		return Node{}, nil, ChildAggregate{}, err
+		return FolderPage{}, err
 	}
 	// Read the folder last so a concurrent prune cannot yield an empty page.
 	folder, err := s.getNodeByID(ctx, scanID, id, rootPath, path)
 	if err != nil {
-		return Node{}, nil, ChildAggregate{}, err
+		return FolderPage{}, err
 	}
-	return folder, items, total, nil
+	return FolderPage{Folder: folder, Items: items, Totals: totals, HasActiveFilters: hasFilters}, nil
 }
 
 func (s *Store) AggregateChildrenWithOptions(ctx context.Context, scanID int64, parentPath string, opts NodeQueryOptions) (ChildAggregate, error) {
@@ -830,10 +837,11 @@ func (s *Store) AggregateChildrenWithOptions(ctx context.Context, scanID int64, 
 	if err != nil {
 		return ChildAggregate{}, err
 	}
-	return s.aggregateChildrenByID(ctx, scanID, parentID, opts)
+	totals, _, err := s.aggregateChildrenByID(ctx, scanID, parentID, opts)
+	return totals, err
 }
 
-func (s *Store) aggregateChildrenByID(ctx context.Context, scanID, parentID int64, opts NodeQueryOptions) (ChildAggregate, error) {
+func (s *Store) aggregateChildrenByID(ctx context.Context, scanID, parentID int64, opts NodeQueryOptions) (ChildAggregate, bool, error) {
 	const liveAggregate = `
 		SELECT COUNT(*), COALESCE(SUM(size_bytes), 0)
 		FROM nodes
@@ -844,7 +852,8 @@ func (s *Store) aggregateChildrenByID(ctx context.Context, scanID, parentID int6
 	args := []any{scanID, parentID}
 	appendCompactNodeFilters(&filters, &args, opts)
 	query := liveAggregate + filters.String()
-	if filters.Len() == 0 {
+	hasFilters := filters.Len() > 0
+	if !hasFilters {
 		// LIMIT lets SQLite skip the live aggregate on a cached hit. Older
 		// snapshots and empty folders still use the indexed parent lookup.
 		query = `SELECT item_count, total_bytes FROM folder_totals WHERE scan_id=?1 AND parent_id=?2 UNION ALL ` + liveAggregate + ` LIMIT 1`
@@ -852,10 +861,10 @@ func (s *Store) aggregateChildrenByID(ctx context.Context, scanID, parentID int6
 
 	var agg ChildAggregate
 	if err := s.db.QueryRowContext(ctx, query, args...).Scan(&agg.Count, &agg.TotalBytes); err != nil {
-		return ChildAggregate{}, fmt.Errorf("aggregate children: %w", err)
+		return ChildAggregate{}, false, fmt.Errorf("aggregate children: %w", err)
 	}
 
-	return agg, nil
+	return agg, hasFilters, nil
 }
 
 func (s *Store) ListChildrenWithOptions(ctx context.Context, scanID int64, parentPath string, opts NodeQueryOptions) ([]Node, error) {

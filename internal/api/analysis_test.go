@@ -62,7 +62,7 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 			t.Fatalf("invalid filter %s: %d %s", query, rec.Code, rec.Body.String())
 		}
 	}
-	rec := get(prefix + "/explore?" + pathQuery + "&limit=1&offset=1")
+	rec := get(prefix + "/explore?" + pathQuery + "&limit=1&offset=1&sort=size_desc")
 	if rec.Code != 200 {
 		t.Fatal(rec.Body.String())
 	}
@@ -72,6 +72,9 @@ func TestSnapshotAnalysisAndExports(t *testing.T) {
 	}
 	if len(view.Items) != 1 || !view.HasMore || view.NextOffset != 2 || view.Summary.MatchingItemCount != 3 {
 		t.Fatalf("page: %+v", view)
+	}
+	if view.Summary.HasActiveFilters {
+		t.Fatal("pagination and sorting must leave the page unfiltered")
 	}
 	t.Run("date filter bounds the treemap and preserves page totals", func(t *testing.T) {
 		rec := get(prefix + "/explore?" + pathQuery + "&modified_before=2&sort=name_asc&limit=1&offset=1")

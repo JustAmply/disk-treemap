@@ -50,7 +50,7 @@ func (s *Service) SummarizeExtensions(ctx context.Context, scanID int64, request
 	if err != nil {
 		return nil, err
 	}
-	return s.store.SummarizeExtensions(ctx, scanID, req.Path, req.storeOptions())
+	return s.store.SummarizeExtensions(ctx, scanID, req.Path, req.NodeQueryOptions)
 }
 
 func (s *Service) ExportNodes(ctx context.Context, scanID int64, request FolderViewRequest, recursive bool, visit func(store.Node) error) (store.ScanRun, error) {
@@ -65,7 +65,7 @@ func (s *Service) ExportNodes(ctx context.Context, scanID int64, request FolderV
 	if run.Status != store.ScanCompleted {
 		return store.ScanRun{}, fmt.Errorf("%w: export requires a completed snapshot", ErrInvalidInput)
 	}
-	err = s.store.VisitNodes(ctx, scanID, req.Path, recursive, req.storeOptions(), visit)
+	err = s.store.VisitNodes(ctx, scanID, req.Path, recursive, req.NodeQueryOptions, visit)
 	return run, err
 }
 
